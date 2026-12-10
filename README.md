@@ -9,15 +9,51 @@
 
 ## Quick setup
 
-You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Windows/macOS) or Docker with the Compose plugin (Linux), qBittorrent with **Web UI** turned on (Tools > Options > Web UI, with a username and password), and a TorBox API key.
+### What you need
 
-1. Download the latest release zip from the [Releases page](../../releases) and extract it.
-2. Start Docker and qBittorrent.
-3. Run the setup:
-   - **Windows:** double-click `setup.bat`.
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Windows/macOS), or Docker with the Compose plugin (Linux). On Windows, select **Per-user installation** and **WSL 2**. If Docker says that WSL is not installed, run `wsl --install --no-distribution` in PowerShell as administrator, then restart.
+- qBittorrent with the Web UI turned on: **Tools > Options > Web UI**, check **Web User Interface**, set a username and a password. Do not use a single quote (`'`) in the password.
+- Your TorBox API key (torbox.app > Settings > API).
+
+### First install
+
+1. Download the newest version: [Releases page](../../releases), or the newest code as a zip: [main.zip](../../archive/refs/heads/main.zip).
+2. Extract it to a folder that you keep, for example `C:\Tools\qbitdebrid`.
+3. Start Docker Desktop (wait for **Engine running**) and qBittorrent.
+4. Run the setup:
+   - **Windows:** double-click `setup.bat`. If Windows shows "Windows protected your PC", click **More info > Run anyway**.
    - **Linux/macOS:** run `./setup.sh`.
-4. Answer the questions (TorBox API key, qBittorrent port, username, password). The script makes the `PROXY_SECRET`, writes `.env`, builds the container from this source, and checks that everything connects.
-5. In qBittorrent, add a torrent with the tag `qbitdebrid`. Torrents without the tag are never touched.
+5. Answer the questions. At the end, look for two `[OK]` lines: the proxy runs, and qBitdebrid logged in to qBittorrent.
+
+### What the `.env` file is, and why you keep it
+
+The setup writes your answers to a file named `.env` in the qbitdebrid folder. It holds your TorBox API key, your qBittorrent login, your mode and tags, and the `PROXY_SECRET`.
+
+The `PROXY_SECRET` is the important part. Each TorBox torrent in qBittorrent has the secret inside its download link. If you lose `.env`, the setup makes a new secret, and **every torrent that is already on TorBox stops downloading**. So, when you update, keep the same `.env`.
+
+`.env` contains your API key and password. Do not share it or upload it anywhere.
+
+### Update to a new version
+
+The easiest way keeps `.env` where it is:
+
+1. Download the new zip.
+2. Open the zip and go into the folder inside it.
+3. Select all files (**Ctrl+A**) and copy them (**Ctrl+C**).
+4. Open your existing qbitdebrid folder and paste (**Ctrl+V**). Select **Replace the files in the destination**.
+5. Double-click `setup.bat` and type `y` at "Keep it and only rebuild?".
+
+The zip does not contain a `.env` file, so your settings stay. If you extract to a new folder instead, copy `.env` from the old folder into the new one before step 5. (`.env` is hidden on some systems: in File Explorer, use **View > Show > Hidden items**.)
+
+### Change your settings (mode, tags, password)
+
+Run the setup again and type `n` at "Keep it and only rebuild?". Press **Enter** to keep any current answer, including your API key and password. Your `PROXY_SECRET` always stays the same.
+
+### Stop, start, or remove
+
+- **Stop or start:** in Docker Desktop, go to **Containers** and click Stop or Start next to `qbitdebrid`. Torrents that are on TorBox pause while it is stopped.
+- **See what it does:** `docker logs -f qbitdebrid` (press Ctrl+C to stop watching).
+- **Remove fully:** first change your TorBox torrents back to normal (add the keep tag), then run `docker compose down -v` in the qbitdebrid folder and delete the folder.
 
 ### Modes
 

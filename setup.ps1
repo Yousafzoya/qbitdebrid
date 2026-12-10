@@ -202,5 +202,5 @@ if ($fMode -eq "opt-out") {
 Say "Magnet links: set 'Stop condition' to 'Metadata received' in the Add Torrent window."
 Say "`nStop:     docker compose down"
 Say "Logs:     docker logs -f qbitdebrid"
-Say "Update:   download the new release, copy your .env into it, run setup.bat again`n"
+Say "Update:   copy the new files over this folder (your .env stays), run setup.bat, answer y`n"
 Read-Host "Press Enter to close" | Out-Null

@@ -24,6 +24,7 @@ async def main():
     print(f"  -> PROXY_MAX_CONNECTIONS:      \033[92m{settings.proxy_max_connections}\033[0m")
     print(f"  -> PROXY_CHUNK_SIZE:           \033[92m{settings.proxy_chunk_size} bytes ({settings.proxy_chunk_size // 1024} KB)\033[0m")
     print(f"  -> PROXY_PREFETCH_BUFFER_MB:   \033[92m{settings.proxy_prefetch_buffer_mb} MB\033[0m")
+    print(f"  -> PROXY_PARALLEL_SEGMENTS:    \033[92m{settings.proxy_parallel_segments} x {settings.proxy_segment_mb} MB\033[0m")
     print(f"  -> PROCESS_MODE:               \033[92m{settings.process_mode}\033[0m")
     print(f"  -> TORRENT_PROCESS_TAG:        \033[92m{settings.torrent_process_tag}\033[0m")
     print(f"  -> TORRENT_EXCLUDE_TAG:        \033[92m{settings.torrent_exclude_tag}\033[0m")

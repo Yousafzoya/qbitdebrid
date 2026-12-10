@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     proxy_max_connections: int = 16
     proxy_chunk_size: int = 4194304
     proxy_prefetch_buffer_mb: int = 512
+    # Parallel connections to TorBox per file, and the size of each part. 1 = old single-connection mode.
+    proxy_parallel_segments: int = 4
+    proxy_segment_mb: int = 16
     # opt-in:  only torrents with TORRENT_PROCESS_TAG go through TorBox.
     # opt-out: new, incomplete, public torrents go through TorBox unless they have
     #          TORRENT_EXCLUDE_TAG. Older torrents still need TORRENT_PROCESS_TAG.

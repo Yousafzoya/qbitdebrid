@@ -23,6 +23,8 @@ class ProxyServer:
             chunk_size=settings.proxy_chunk_size,
             prefetch_mb=settings.proxy_prefetch_buffer_mb,
             max_connections=settings.proxy_max_connections,
+            parallel_segments=settings.proxy_parallel_segments,
+            segment_mb=settings.proxy_segment_mb,
         )
         
         @asynccontextmanager

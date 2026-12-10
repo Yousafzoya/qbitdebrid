@@ -248,3 +248,15 @@ def test_config_mode_and_tags():
         Settings(torbox_api_key="x", proxy_secret="a" * 30, torrent_exclude_tag="qbitdebrid", _env_file=None)
     s = Settings(torbox_api_key="x", proxy_secret="a" * 30, _env_file=None)
     assert (s.process_mode, s.torrent_exclude_tag) == ("opt-in", "normal")
+
+
+class StoppedQbit(FakeQbit):
+    async def stop_torrent(self, h): self.log.append("stop"); return True   # already stopped
+
+def test_fresh_magnet_stopped_by_metadata_condition_still_starts_after_swap():
+    q = StoppedQbit(); d = _daemon(q); _run(d, _fresh(q, progress=0.0))
+    assert q.added[1]["stop_condition"] is None
+
+def test_user_paused_partial_torrent_stays_paused_after_swap():
+    q = StoppedQbit(); d = _daemon(q, "opt-in"); _run(d, _fresh(q, tags="qbitdebrid", progress=0.4))
+    assert q.added[1]["stop_condition"] == "FilesChecked"

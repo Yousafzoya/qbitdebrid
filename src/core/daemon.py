@@ -186,6 +186,11 @@ class AutomationDaemon:
                 # peers/trackers with the real IP while TorBox prepares the files.
                 # The original code only claimed to do this.
                 was_paused = await self.qbit_controller.stop_torrent(torrent.hash)
+                # A new torrent with nothing downloaded was stopped by qBittorrent itself
+                # (for example stop condition "Metadata received"), not by the user.
+                # Start its TorBox replacement so it does not sit there stopped.
+                if was_paused and torrent.progress == 0:
+                    was_paused = False
                 logger.info("queuing_raw_torrent_for_background_mutation", name=torrent.name)
                 asyncio.create_task(self._wait_and_mutate_task(torrent, was_paused))
                 

@@ -1,4 +1,32 @@
-# qBitdebrid
+# qBitdebrid (security-patched fork)
+
+> [!WARNING]
+> **This fork is 100% vibecoded.** An AI (Claude) wrote every change in this fork. An AI also wrote this description, `PATCHES.md`, and the commit messages. No human wrote or reviewed the code line by line. The upstream project also says that it was built with AI-assisted coding.
+>
+> The patches were tested only with unit tests and a startup test that used **fake** qBittorrent and TorBox clients. They were **not** tested with a real TorBox account or a real qBittorrent instance. Use at your own risk, and read the code first.
+>
+> This fork is not from the original developer. Original project: [akhil-rana/qbitdebrid](https://github.com/akhil-rana/qbitdebrid).
+
+## What this fork changes
+
+An AI security review of upstream v0.1.0 (commit `ee5961a`) found these problems. This fork fixes them:
+
+1. **Your IP address leaked to peers.** The upstream README says that the daemon pauses new torrents, but the code did not. qBittorrent kept connecting to peers and trackers with your real IP for up to one hour while TorBox prepared the files. **Fix:** the daemon now stops each tagged torrent before it uploads it to TorBox.
+2. **The replacement torrent kept its trackers.** The new `.torrent` still had the original `announce` and `announce-list` entries, so it could announce your IP before the trackers were removed. **Fix:** trackers are removed from the new torrent before qBittorrent gets it.
+3. **The proxy had no authentication.** Any device that could reach port 8593 could use your TorBox account. **Fix:** web seed URLs now contain a required secret (`PROXY_SECRET`). Requests without it get HTTP 403, and TorBox is not contacted.
+4. **The proxy could add torrents to your TorBox account.** A request for an unknown hash added that hash to your account. **Fix:** the proxy can only serve torrents that are already in your account.
+5. **An empty tag processed every torrent.** The tag defaulted to empty, and the upstream `docker run` example did not set it. The daemon then uploaded every torrent in qBittorrent to TorBox and replaced it. **Fix:** the tag defaults to `qbitdebrid`, and an empty tag stops the program.
+6. **`0.0.0.0` in the web seed URL.** One setting was the listen address and the URL host, so the Docker setup put `0.0.0.0` in the URL. Windows does not accept that address. **Fix:** new `PROXY_PUBLIC_HOST` setting (default `127.0.0.1`) for the URL.
+7. **The port was open on all network interfaces.** **Fix:** `docker-compose.yml` publishes `127.0.0.1:8593:8593`.
+8. **DEBUG logs showed the API key.** TorBox's download-link request puts the key in the URL, and httpx logs full URLs. **Fix:** the API key, proxy secret, and qBittorrent password are replaced with `***REDACTED***` in all logs.
+9. **Loose file matching.** Files were selected by substring, which could pick the wrong file. **Fix:** exact match first, then a full path-segment match, and ambiguous matches are refused.
+10. **Error details in HTTP responses.** Error text could contain the signed CDN link. **Fix:** responses now give a generic error.
+
+New tests are in `tests/test_patches.py`. See `PATCHES.md` for setup. **Do not use the Docker Hub image** (`akhilrana/qbitdebrid`); it does not contain these patches. Build from this repository with `docker compose up -d --build`.
+
+---
+
+*The original README follows. Some instructions in it (for example the `docker run` example and the `/proxy/<hash>/` URL format) do not match this fork.*
 
 **qBitdebrid** is an ultra-fast, lightweight local HTTP Web Seed proxy that allows you to download cached TorBox debrid files directly inside **qBittorrent** at gigabit speeds without requiring a VPN. 
 

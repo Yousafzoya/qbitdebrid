@@ -1,5 +1,7 @@
 # Security patches (unofficial)
 
+> This file, like everything else in this fork, was written by an AI (Claude). The code is 100% vibecoded.
+
 This is a patched copy of qBitdebrid v0.1.0 (upstream commit ee5961a). It is not from the original developer.
 
 ## What changed

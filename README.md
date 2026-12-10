@@ -7,6 +7,20 @@
 >
 > This fork is not from the original developer. Original project: [akhil-rana/qbitdebrid](https://github.com/akhil-rana/qbitdebrid).
 
+## Quick setup
+
+You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Windows/macOS) or Docker with the Compose plugin (Linux), qBittorrent with **Web UI** turned on (Tools > Options > Web UI, with a username and password), and a TorBox API key.
+
+1. Download the latest release zip from the [Releases page](../../releases) and extract it.
+2. Start Docker and qBittorrent.
+3. Run the setup:
+   - **Windows:** double-click `setup.bat`.
+   - **Linux/macOS:** run `./setup.sh`.
+4. Answer the questions (TorBox API key, qBittorrent port, username, password). The script makes the `PROXY_SECRET`, writes `.env`, builds the container from this source, and checks that everything connects.
+5. In qBittorrent, add a torrent with the tag `qbitdebrid`. Torrents without the tag are never touched.
+
+The setup scripts were also written by an AI. `setup.sh` was tested in dry-run mode. `setup.ps1` was reviewed but **not run**. Read them before you run them.
+
 ## Problems found and fixed
 
 An AI security review of upstream v0.1.0 (commit `ee5961a`) found the problems below. This fork fixes each one.

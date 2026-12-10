@@ -1,0 +1,155 @@
+# qBitdebrid (patched fork) - Windows setup
+# Written by an AI (Claude). Read it before you run it.
+#
+# What it does:
+#   1. Checks that Docker Desktop is running.
+#   2. Asks for your TorBox API key and qBittorrent WebUI login.
+#   3. Makes a random PROXY_SECRET and writes .env (keeps an existing secret).
+#   4. Builds and starts the container from THIS folder (not Docker Hub).
+#   5. Checks that the proxy answers and that it can log in to qBittorrent.
+#
+# Run it with setup.bat, or:  powershell -ExecutionPolicy Bypass -File setup.ps1
+# -DryRun writes .env only and skips Docker.
+
+param([switch]$DryRun)
+
+# "Continue", not "Stop": in Windows PowerShell 5.1, "Stop" turns any stderr output
+# from docker (progress text, Python logs) into a fatal error. Every step below
+# checks its own result instead.
+$ErrorActionPreference = "Continue"
+Set-Location -Path $PSScriptRoot
+
+function Say($text, $color = "White") { Write-Host $text -ForegroundColor $color }
+function Fail($text) { Say "`nERROR: $text" Red; if (-not $DryRun) { Read-Host "Press Enter to close" | Out-Null }; exit 1 }
+
+function Read-Secret($prompt) {
+    $sec = Read-Host -Prompt $prompt -AsSecureString
+    $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+    try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr) }
+    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
+}
+
+function Read-Default($prompt, $default) {
+    $v = Read-Host -Prompt "$prompt [$default]"
+    if ([string]::IsNullOrWhiteSpace($v)) { return $default } else { return $v.Trim() }
+}
+
+function New-ProxySecret {
+    $bytes = New-Object byte[] 32
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    $rng.GetBytes($bytes); $rng.Dispose()
+    return ([Convert]::ToBase64String($bytes)).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+}
+
+# Docker Compose reads single-quoted values literally, so quote anything unusual.
+function Format-EnvValue($v) {
+    if ($v -match "'") { Fail "Values cannot contain a single quote ('). Change that password in qBittorrent, then run setup again." }
+    if ($v -match '^[A-Za-z0-9._@:/+-]*$') { return $v }
+    return "'$v'"
+}
+
+function Get-EnvValue($lines, $key) {
+    foreach ($l in $lines) { if ($l -match "^$key=(.*)$") { return $Matches[1].Trim("'", '"') } }
+    return $null
+}
+
+function Set-EnvValue([System.Collections.Generic.List[string]]$lines, $key, $value) {
+    $line = "$key=" + (Format-EnvValue $value)
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match "^$key=") { $lines[$i] = $line; return }
+    }
+    $lines.Add($line)
+}
+
+Say "`n=== qBitdebrid (patched fork) setup ===" Cyan
+Say "This fork was written by an AI and was not tested with a real TorBox account." Yellow
+Say "Test it with one small torrent first.`n" Yellow
+
+# 1. Docker
+if (-not $DryRun) {
+    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+        Fail "Docker is not installed. Install Docker Desktop from https://www.docker.com/products/docker-desktop/ , start it, then run setup again."
+    }
+    docker info *> $null
+    if ($LASTEXITCODE -ne 0) { Fail "Docker Desktop is not running. Start Docker Desktop, wait until it says 'Engine running', then run setup again." }
+    Say "[OK] Docker is running." Green
+}
+
+# 2. Existing .env?
+$envPath = Join-Path $PSScriptRoot ".env"
+$existingSecret = $null
+if (Test-Path $envPath) {
+    $old = Get-Content $envPath
+    $existingSecret = Get-EnvValue $old "PROXY_SECRET"
+    $ans = Read-Default "A .env file already exists. Keep it and only rebuild? (y/n)" "y"
+    if ($ans -match '^[Yy]') { $skipConfig = $true }
+}
+
+if (-not $skipConfig) {
+    Say "`nYou find your TorBox API key at https://torbox.app/settings (API section)." Gray
+    $apiKey = ""
+    while ([string]::IsNullOrWhiteSpace($apiKey)) { $apiKey = (Read-Secret "TorBox API key (hidden)").Trim() }
+
+    Say "`nqBittorrent: turn on Tools > Options > Web UI first. Use a username and password." Gray
+    $qbitPort = Read-Default "qBittorrent WebUI port" "8080"
+    if ($qbitPort -notmatch '^\d+$') { Fail "The port must be a number." }
+    $qbitUser = Read-Default "qBittorrent WebUI username" "admin"
+    $qbitPass = Read-Secret "qBittorrent WebUI password (hidden)"
+
+    $secret = if ($existingSecret -and $existingSecret.Length -ge 24) { $existingSecret } else { New-ProxySecret }
+    if ($existingSecret -and $secret -eq $existingSecret) { Say "[OK] Kept your existing PROXY_SECRET (existing torrents keep working)." Green }
+
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($l in (Get-Content (Join-Path $PSScriptRoot ".env.example"))) { $lines.Add($l) }
+    Set-EnvValue $lines "TORBOX_API_KEY" $apiKey
+    Set-EnvValue $lines "QBIT_HOST" "host.docker.internal"
+    Set-EnvValue $lines "QBIT_PORT" $qbitPort
+    Set-EnvValue $lines "QBIT_USERNAME" $qbitUser
+    Set-EnvValue $lines "QBIT_PASSWORD" $qbitPass
+    Set-EnvValue $lines "PROXY_SECRET" $secret
+
+    # UTF-8 without BOM: a BOM would corrupt the first key name.
+    [IO.File]::WriteAllText($envPath, (($lines -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
+    Say "[OK] Wrote .env" Green
+}
+
+if ($DryRun) { Say "Dry run: .env written, Docker skipped." Yellow; exit 0 }
+
+# 3. Build and start
+Say "`nBuilding and starting the container. The first build takes a few minutes..." Cyan
+docker compose up -d --build
+if ($LASTEXITCODE -ne 0) { Fail "docker compose failed. Read the messages above." }
+
+# 4. Health check
+$ok = $false
+for ($i = 0; $i -lt 30; $i++) {
+    try {
+        $r = Invoke-WebRequest -Uri "http://127.0.0.1:8593/health" -UseBasicParsing -TimeoutSec 3
+        if ($r.StatusCode -eq 200) { $ok = $true; break }
+    } catch {}
+    Start-Sleep -Seconds 2
+}
+if (-not $ok) { Fail "The proxy did not start. Run 'docker logs qbitdebrid' to see why." }
+Say "[OK] Proxy is running on http://127.0.0.1:8593" Green
+
+# 5. qBittorrent login check
+Start-Sleep -Seconds 3
+$logs = (docker logs qbitdebrid 2>&1) -join "`n"
+if ($logs -match "qbit_connected") {
+    Say "[OK] qBitdebrid logged in to qBittorrent." Green
+} else {
+    Say "[!] qBitdebrid could not log in to qBittorrent yet." Yellow
+    Say "    - Make sure qBittorrent is open and Web UI is on (Tools > Options > Web UI)." Yellow
+    Say "    - Check the port, username, and password, then run setup again." Yellow
+    Say "    - qBitdebrid keeps trying in the background." Yellow
+}
+
+Say "`n=== How to use it ===" Cyan
+Say "1. In qBittorrent, add a torrent."
+Say "2. Give it the tag:  qbitdebrid"
+Say "3. qBitdebrid stops it, sends it to TorBox, and swaps it for a TorBox download."
+Say "   Torrents without the tag are never touched."
+Say "`nStop:     docker compose down"
+Say "Logs:     docker logs -f qbitdebrid"
+Say "Update:   download the new release, copy your .env into it, run setup.bat again`n"
+Read-Host "Press Enter to close" | Out-Null

@@ -8,6 +8,10 @@ services:
     ports:
       # PATCH: publish only on this computer's loopback, not on every network interface.
       - "127.0.0.1:8593:8593"
+    # Lets the container reach qBittorrent on this computer as host.docker.internal.
+    # Docker Desktop (Windows/macOS) has this name already; this line adds it on Linux.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     env_file:
       - .env
     environment:

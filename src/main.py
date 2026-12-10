@@ -19,15 +19,20 @@ async def main():
     print("\033[94m           ACTIVE PROXY ENVIRONMENT CONFIG          \033[0m")
     print("\033[94m====================================================\033[0m")
     print(f"  -> PROXY_HOST:                 \033[92m{settings.proxy_host}\033[0m")
+    print(f"  -> PROXY_PUBLIC_HOST:          \033[92m{settings.proxy_public_host}\033[0m")
     print(f"  -> PROXY_PORT:                 \033[92m{settings.proxy_port}\033[0m")
     print(f"  -> PROXY_MAX_CONNECTIONS:      \033[92m{settings.proxy_max_connections}\033[0m")
     print(f"  -> PROXY_CHUNK_SIZE:           \033[92m{settings.proxy_chunk_size} bytes ({settings.proxy_chunk_size // 1024} KB)\033[0m")
     print(f"  -> PROXY_PREFETCH_BUFFER_MB:   \033[92m{settings.proxy_prefetch_buffer_mb} MB\033[0m")
-    print(f"  -> TORRENT_PROCESS_TAG:        \033[92m{settings.torrent_process_tag or '(Process All)'}\033[0m")
+    print(f"  -> TORRENT_PROCESS_TAG:        \033[92m{settings.torrent_process_tag}\033[0m")
     print(f"  -> LOG_LEVEL:                  \033[92m{settings.log_level}\033[0m")
     print("\033[94m====================================================\033[0m\n")
 
-    configure_logging(settings.log_level, settings.log_format)
+    configure_logging(
+        settings.log_level,
+        settings.log_format,
+        secrets=[settings.torbox_api_key, settings.proxy_secret, settings.qbit_password or ""],
+    )
 
     logger.info("starting_torqproxy", version="0.1.0")
 
@@ -45,8 +50,9 @@ async def main():
         daemon = AutomationDaemon(
             torbox,
             qbit,
-            proxy_host=settings.proxy_host,
+            proxy_host=settings.proxy_public_host,
             proxy_port=settings.proxy_port,
+            proxy_secret=settings.proxy_secret,
             poll_interval=settings.qbit_poll_interval,
             process_tag=settings.torrent_process_tag,
         )

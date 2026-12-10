@@ -1,3 +1,4 @@
+from pydantic import field_validator
 from pydantic_settings import BaseSettings
 from functools import lru_cache
 
@@ -12,12 +13,35 @@ class Settings(BaseSettings):
     qbit_password: str | None = None
     qbit_poll_interval: int = 3
 
+    # Address the proxy listens on (inside Docker this is usually 0.0.0.0).
     proxy_host: str = "127.0.0.1"
+    # Address qBittorrent uses to reach the proxy. Written into the web seed URL.
+    # Kept separate from proxy_host because 0.0.0.0 is not a valid target on Windows.
+    proxy_public_host: str = "127.0.0.1"
     proxy_port: int = 8593
+    # Shared secret embedded in every web seed URL. Requests without it are rejected.
+    proxy_secret: str
     proxy_max_connections: int = 16
     proxy_chunk_size: int = 4194304
     proxy_prefetch_buffer_mb: int = 512
-    torrent_process_tag: str = ""
+    # Only torrents with this tag are touched. An empty tag is refused at startup.
+    torrent_process_tag: str = "qbitdebrid"
+
+    @field_validator("proxy_secret")
+    @classmethod
+    def _secret_long_enough(cls, v: str) -> str:
+        if len(v) < 24:
+            raise ValueError("PROXY_SECRET must be at least 24 characters (python -c \"import secrets; print(secrets.token_urlsafe(32))\")")
+        if not all(c.isalnum() or c in "-_" for c in v):
+            raise ValueError("PROXY_SECRET may contain only letters, digits, '-' and '_'")
+        return v
+
+    @field_validator("torrent_process_tag")
+    @classmethod
+    def _tag_required(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("TORRENT_PROCESS_TAG must not be empty; an empty tag would process every torrent in qBittorrent")
+        return v.strip()
 
     log_level: str = "INFO"
     log_format: str = "console"

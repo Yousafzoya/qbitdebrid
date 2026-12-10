@@ -18,8 +18,14 @@ class AutomationDaemon:
         proxy_host: str = "127.0.0.1",
         proxy_port: int = 8888,
         poll_interval: int = 3,
-        process_tag: str = "",
+        process_tag: str = "qbitdebrid",
+        proxy_secret: str = "",
     ):
+        if not process_tag:
+            raise ValueError("process_tag is required")
+        if not proxy_secret:
+            raise ValueError("proxy_secret is required")
+        self.proxy_secret = proxy_secret
         self.torbox_client = torbox_client
         self.qbit_controller = qbit_controller
         self.proxy_host = proxy_host
@@ -134,9 +140,12 @@ class AutomationDaemon:
                 await self._apply_isolation_protocol(torrent)
                 
             else:
-                # Handle raw, newly added torrent via background task to prevent blocking
+                # PATCH: stop the torrent at once so qBittorrent does not talk to
+                # peers/trackers with the real IP while TorBox prepares the files.
+                # The original code only claimed to do this.
+                was_paused = await self.qbit_controller.stop_torrent(torrent.hash)
                 logger.info("queuing_raw_torrent_for_background_mutation", name=torrent.name)
-                asyncio.create_task(self._wait_and_mutate_task(torrent))
+                asyncio.create_task(self._wait_and_mutate_task(torrent, was_paused))
                 
         except Exception as e:
             logger.error("process_torrent_error", name=torrent.name, error=str(e))
@@ -145,7 +154,7 @@ class AutomationDaemon:
         self._known_torrents[torrent.hash] = torrent
         self.qbit_controller.track_torrent(torrent.hash)
 
-    async def _wait_and_mutate_task(self, torrent: TorrentInfo) -> None:
+    async def _wait_and_mutate_task(self, torrent: TorrentInfo, was_paused: bool = False) -> None:
         """Background task to wait for TorBox, capture current state, and mutate seamlessly."""
         try:
             # 1. Export raw .torrent file first so we can upload it to TorBox
@@ -163,6 +172,7 @@ class AutomationDaemon:
             # 3. Wait for TorBox dashboard sync before mutating
             sync_info = await self.torbox_client.wait_for_dashboard_sync(torrent.info_hash)
             if sync_info is None:
+                # The torrent stays stopped, so nothing leaks while we wait for a retry.
                 logger.error("dashboard_sync_timeout_will_retry_later", name=torrent.name)
                 # Remove from known_torrents so the daemon natively retries processing this on the next cycle
                 self._known_torrents.pop(torrent.hash, None)
@@ -177,13 +187,10 @@ class AutomationDaemon:
                 logger.warning("torrent_deleted_while_waiting_for_torbox", name=torrent.name)
                 return
                 
-            # Fetch the raw torrent data again to get the exact unparsed state string
-            raw_torrents = self.qbit_controller.client.torrents_info(torrent_hashes=latest_torrent.hash)
-            raw_state = raw_torrents[0].get("state", "").lower() if raw_torrents else ""
-            
-            was_paused = "pause" in raw_state or "stop" in raw_state
-            is_checking = "check" in raw_state
-            
+            # PATCH: the torrent is now always stopped by us, so its live state says
+            # nothing about the user's intent. Use the state captured before we stopped it.
+            is_checking = False
+
             files = await self.qbit_controller.get_torrent_files(latest_torrent.hash)
             prios_str = ",".join(f"{f.index}={f.priority}" for f in files if f.priority != 1)
 
@@ -193,7 +200,11 @@ class AutomationDaemon:
             # Make it private to explicitly disable DHT/PEX/LSD
             decoded[b"info"][b"private"] = 1
             decoded[b"info"][b"source"] = f"qbitdebrid_{latest_torrent.hash}".encode("utf-8")
-            web_seed_url = f"http://{self.proxy_host}:{self.proxy_port}/proxy/{latest_torrent.hash}/"
+            # PATCH: drop every tracker from the new .torrent. The original kept them,
+            # so the swapped torrent announced the real IP before trackers were removed.
+            for key in (b"announce", b"announce-list", b"nodes", b"httpseeds"):
+                decoded.pop(key, None)
+            web_seed_url = f"http://{self.proxy_host}:{self.proxy_port}/proxy/{self.proxy_secret}/{latest_torrent.hash}/"
             decoded[b"url-list"] = web_seed_url.encode("utf-8")
             
             # Store the original hash, priorities, and play/pause state securely in the torrent comment

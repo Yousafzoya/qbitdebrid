@@ -1,7 +1,8 @@
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from contextlib import asynccontextmanager
-from urllib.parse import quote
+import hmac
+import re
 
 from qbitdebrid.config import Settings
 from qbitdebrid.core.daemon import AutomationDaemon
@@ -9,6 +10,9 @@ from qbitdebrid.services.streaming import StreamingService
 from qbitdebrid.logging import get_logger
 
 logger = get_logger(__name__)
+
+# v1 info hashes are 40 hex chars; v2 (truncated by qBittorrent) also fits here.
+_HASH_RE = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
 
 
 class ProxyServer:
@@ -42,12 +46,18 @@ class ProxyServer:
         async def health_check():
             return {"status": "ok"}
 
-        @self.app.api_route("/proxy/{info_hash}/{file_path:path}", methods=["GET", "HEAD"])
+        @self.app.api_route("/proxy/{secret}/{info_hash}/{file_path:path}", methods=["GET", "HEAD"])
         async def stream_file(
+            secret: str,
             info_hash: str,
             file_path: str,
             request: Request,
         ):
+            # Reject anything without the shared secret before touching TorBox.
+            if not hmac.compare_digest(secret.encode(), self.settings.proxy_secret.encode()):
+                raise HTTPException(status_code=403, detail="Forbidden")
+            if not _HASH_RE.fullmatch(info_hash):
+                raise HTTPException(status_code=400, detail="Invalid info hash")
             try:
                 range_header = request.headers.get("range")
                 logger.debug(
@@ -100,6 +110,7 @@ class ProxyServer:
                 raise
             except Exception as e:
                 logger.error("proxy_error", info_hash=info_hash, error=str(e))
-                raise HTTPException(status_code=500, detail=str(e))
+                # Generic message: exception text can contain the signed CDN URL.
+                raise HTTPException(status_code=500, detail="Proxy error")
 
 

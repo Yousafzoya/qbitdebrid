@@ -205,6 +205,27 @@ class QBitController:
             logger.error("qbit_max_connections_failed", error=str(e))
             return False
 
+    async def stop_torrent(self, torrent_hash: str) -> bool:
+        """Stops (pauses) a torrent and returns True if it was already stopped
+        before this call, so the user's intended state can be restored later."""
+        was_stopped = False
+        try:
+            info = self.client.torrents_info(torrent_hashes=torrent_hash)
+            state = info[0].get("state", "").lower() if info else ""
+            was_stopped = "pause" in state or "stop" in state
+        except Exception as e:
+            logger.warning("qbit_state_read_failed", torrent_hash=torrent_hash, error=str(e))
+        try:
+            # qBittorrent 5.x renamed pause -> stop; qbittorrent-api maps both.
+            if hasattr(self.client, "torrents_stop"):
+                self.client.torrents_stop(torrent_hashes=torrent_hash)
+            else:
+                self.client.torrents_pause(torrent_hashes=torrent_hash)
+            logger.info("qbit_torrent_stopped_before_torbox", torrent_hash=torrent_hash)
+        except Exception as e:
+            logger.error("qbit_stop_failed", torrent_hash=torrent_hash, error=str(e))
+        return was_stopped
+
     async def export_torrent(self, torrent_hash: str) -> Optional[bytes]:
         try:
             return self.client.torrents_export(torrent_hash=torrent_hash)

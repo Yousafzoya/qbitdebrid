@@ -2,10 +2,39 @@ import httpx
 import asyncio
 from typing import Optional, Tuple
 from datetime import datetime, timedelta
+from urllib.parse import unquote
 
 from qbitdebrid.logging import get_logger
 
 logger = get_logger(__name__)
+
+
+def _norm(path: str) -> str:
+    return unquote(path).replace("\\", "/").strip("/")
+
+
+def match_file(files: list[dict], requested_path: str) -> Optional[dict]:
+    """Pick the TorBox file entry for a web seed request path.
+
+    The old code accepted any substring match, which could pick the wrong file
+    (for example 'fg-01.bin' inside 'fg-selective-01.bin'). This version takes an
+    exact path match first, then a whole-path-segment suffix match, and refuses
+    anything ambiguous.
+    """
+    req = _norm(requested_path)
+    exact = [f for f in files if _norm(f.get("name", "")) == req]
+    if len(exact) == 1:
+        return exact[0]
+    suffix = []
+    for f in files:
+        name = _norm(f.get("name", ""))
+        if name and (req.endswith("/" + name) or name.endswith("/" + req)):
+            suffix.append(f)
+    if len(suffix) == 1:
+        return suffix[0]
+    if suffix:
+        logger.error("torbox_file_match_ambiguous", file_path=requested_path, candidates=len(suffix))
+    return None
 
 
 class TorBoxClient:
@@ -184,10 +213,8 @@ class TorBoxClient:
                 await self.sync_torrent_ids()
                 torrent_id = self._torrent_ids.get(info_hash)
                 
-            # If STILL missing (extremely rare), fallback to creating it
-            if not torrent_id:
-                torrent_id = await self.create_torrent(info_hash)
-                
+            # PATCH: never create torrents from a proxy request. Only torrents the
+            # daemon uploaded (or that are already in the account) can be served.
             if not torrent_id:
                 logger.error("torbox_direct_link_failed_to_get_torrent_id", info_hash=info_hash)
                 return None
@@ -217,15 +244,9 @@ class TorBoxClient:
             files = torrent_data.get("files", [])
 
             # 3. Find the exact file_id and true file size
-            file_id = None
-            true_file_size = None
-            for f in files:
-                tb_name = f.get("name", "").replace("\\", "/")
-                req_name = file_path.replace("\\", "/")
-                if tb_name in req_name or req_name in tb_name:
-                    file_id = f.get("id")
-                    true_file_size = int(f.get("size", 0))
-                    break
+            match = match_file(files, file_path)
+            file_id = match.get("id") if match else None
+            true_file_size = int(match.get("size", 0)) if match else None
 
             if file_id is None:
                 logger.error("torbox_file_not_found_in_torrent", file_path=file_path)

@@ -6,12 +6,15 @@ services:
     container_name: qbitdebrid
     restart: unless-stopped
     ports:
-      - "8593:8593"
+      # PATCH: publish only on this computer's loopback, not on every network interface.
+      - "127.0.0.1:8593:8593"
     env_file:
       - .env
     environment:
       # Force host interface inside container to bind to 0.0.0.0 so it is routable
       - PROXY_HOST=0.0.0.0
+      # Address qBittorrent (on the host) uses to reach the proxy through the port above.
+      - PROXY_PUBLIC_HOST=127.0.0.1
       # Ensure logs are formatted as JSON inside Docker for optimal log engine ingestion
       - LOG_FORMAT=json
     # Cap memory and CPU usage to keep the proxy lightweight

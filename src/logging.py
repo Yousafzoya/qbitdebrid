@@ -3,14 +3,38 @@ import structlog
 from typing import Any
 
 
-def configure_logging(log_level: str = "INFO", log_format: str = "json") -> None:
+class _RedactFilter(logging.Filter):
+    """Replaces known secrets in every log line, including third-party loggers
+    like httpx that print full request URLs (TorBox's requestdl puts the API
+    key in the query string)."""
+
+    def __init__(self, secrets: list[str]):
+        super().__init__()
+        self._secrets = [s for s in secrets if s and len(s) >= 6]
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not self._secrets:
+            return True
+        msg = record.getMessage()
+        for s in self._secrets:
+            if s in msg:
+                msg = msg.replace(s, "***REDACTED***")
+        record.msg = msg
+        record.args = ()
+        return True
+
+
+def configure_logging(log_level: str = "INFO", log_format: str = "json", secrets: list[str] | None = None) -> None:
     target_level = getattr(logging, log_level.upper())
-    
+
     logging.basicConfig(
         format="%(message)s",
         level=target_level,
     )
-    
+    redactor = _RedactFilter(secrets or [])
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(redactor)
+
     if target_level > logging.DEBUG:
         # Suppress verbose third-party loggers that bypass structlog in standard operation
         logging.getLogger("urllib3").setLevel(logging.CRITICAL)

@@ -304,6 +304,10 @@ class AutomationDaemon:
                     if await self.qbit_controller.set_file_priority(original_hash, prios):
                         break
 
+            # The original hash was marked as handled before the swap. Forget it, so the
+            # tags control it again: remove the keep tag and it goes back to TorBox.
+            self.qbit_controller._tracked_hashes.discard(original_hash)
+            self._known_torrents.pop(original_hash, None)
             logger.info("reverted_to_normal_torrent", name=name, source=source)
         except Exception as e:
             logger.error("revert_error", name=name, error=str(e))

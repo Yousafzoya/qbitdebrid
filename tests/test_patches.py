@@ -345,3 +345,22 @@ def test_poll_reverts_only_torrents_with_keep_tag():
 def test_saved_original_filename_is_sanitized():
     d = AutomationDaemon(None, None, proxy_secret="x" * 24, originals_dir="/tmp/o")
     assert d._original_path("../../etc/passwd") is None or "/" not in os.path.basename(d._original_path("ab../cd"))
+
+
+def test_removing_keep_tag_after_change_back_sends_it_to_torbox_again():
+    q = RoundTripQbit()
+    d = AutomationDaemon(FakeTB(q.log), q, process_tag="qbitdebrid", exclude_tag="reg",
+                         process_mode="opt-out", proxy_secret="x" * 24)
+    mt = _swap(q, d)                       # ORIG_HASH is now marked as handled
+    assert ORIG_HASH in q._tracked_hashes
+    _revert(d, mt)
+    assert ORIG_HASH not in q._tracked_hashes, "must be checked again after change back"
+    q.get_new_torrents = lambda hashes: hashes - q._tracked_hashes
+    back = _fresh(q, tags="reg", progress=0.3)   # the normal torrent, re-added just now
+    async def poll():
+        async def gt(): return [back]
+        q.get_torrents = gt
+        await d._poll_torrents()
+        for _ in range(30): await asyncio.sleep(0)
+    q.log.clear(); asyncio.run(poll()); assert "torbox_upload" not in q.log, "keep tag -> stays normal"
+    back.tags = "";  asyncio.run(poll()); assert "torbox_upload" in q.log, "tag removed -> back to TorBox"

@@ -7,22 +7,55 @@
 >
 > This fork is not from the original developer. Original project: [akhil-rana/qbitdebrid](https://github.com/akhil-rana/qbitdebrid).
 
-## What this fork changes
+## Problems found and fixed
 
-An AI security review of upstream v0.1.0 (commit `ee5961a`) found these problems. This fork fixes them:
+An AI security review of upstream v0.1.0 (commit `ee5961a`) found the problems below. This fork fixes each one.
 
-1. **Your IP address leaked to peers.** The upstream README says that the daemon pauses new torrents, but the code did not. qBittorrent kept connecting to peers and trackers with your real IP for up to one hour while TorBox prepared the files. **Fix:** the daemon now stops each tagged torrent before it uploads it to TorBox.
-2. **The replacement torrent kept its trackers.** The new `.torrent` still had the original `announce` and `announce-list` entries, so it could announce your IP before the trackers were removed. **Fix:** trackers are removed from the new torrent before qBittorrent gets it.
-3. **The proxy had no authentication.** Any device that could reach port 8593 could use your TorBox account. **Fix:** web seed URLs now contain a required secret (`PROXY_SECRET`). Requests without it get HTTP 403, and TorBox is not contacted.
-4. **The proxy could add torrents to your TorBox account.** A request for an unknown hash added that hash to your account. **Fix:** the proxy can only serve torrents that are already in your account.
-5. **An empty tag processed every torrent.** The tag defaulted to empty, and the upstream `docker run` example did not set it. The daemon then uploaded every torrent in qBittorrent to TorBox and replaced it. **Fix:** the tag defaults to `qbitdebrid`, and an empty tag stops the program.
-6. **`0.0.0.0` in the web seed URL.** One setting was the listen address and the URL host, so the Docker setup put `0.0.0.0` in the URL. Windows does not accept that address. **Fix:** new `PROXY_PUBLIC_HOST` setting (default `127.0.0.1`) for the URL.
-7. **The port was open on all network interfaces.** **Fix:** `docker-compose.yml` publishes `127.0.0.1:8593:8593`.
-8. **DEBUG logs showed the API key.** TorBox's download-link request puts the key in the URL, and httpx logs full URLs. **Fix:** the API key, proxy secret, and qBittorrent password are replaced with `***REDACTED***` in all logs.
-9. **Loose file matching.** Files were selected by substring, which could pick the wrong file. **Fix:** exact match first, then a full path-segment match, and ambiguous matches are refused.
-10. **Error details in HTTP responses.** Error text could contain the signed CDN link. **Fix:** responses now give a generic error.
+### Problem 1: Other peers can see your IP address (high importance)
 
-New tests are in `tests/test_patches.py`. See `PATCHES.md` for setup. **Do not use the Docker Hub image** (`akhilrana/qbitdebrid`); it does not contain these patches. Build from this repository with `docker compose up -d --build`.
+The upstream README says that a watchdog pauses each new torrent and exports its file. The code does not pause the torrent. qBittorrent continues to download from peers while TorBox prepares the files. This time can be as long as one hour. During that time, peers and trackers see your real IP address. Thus, the claim that you do not need a VPN is false for that period.
+
+**Fix:** The daemon now stops each tagged torrent before it exports the torrent or sends it to TorBox. If TorBox does not finish, the torrent stays stopped.
+
+### Problem 2: The replacement torrent keeps its trackers (high importance)
+
+The tool makes a new `.torrent` file that downloads from TorBox. That file still contains the original `announce` and `announce-list` entries. qBittorrent can send your IP address to those trackers before the tool removes them.
+
+**Fix:** The tool removes all trackers from the new `.torrent` file before qBittorrent gets it.
+
+### Problem 3: The proxy has no password (high importance)
+
+The proxy accepts requests from any device that can connect to port 8593. Each request uses your TorBox account, and the code can add new torrents to your account. The Docker commands in the upstream documentation open port 8593 on all network interfaces. If that port is open to the internet, other people can use your TorBox account.
+
+**Fix:**
+- Each web seed link now contains a required secret (`PROXY_SECRET`). The proxy refuses a request without the correct secret (HTTP 403) and does not contact TorBox.
+- The proxy can no longer add torrents to your account. It can only serve torrents that are already in your account.
+- `docker-compose.yml` now opens the port only on your computer (`127.0.0.1:8593:8593`).
+
+### Problem 4: The tool can change all of your torrents (medium importance)
+
+The tag setting has no default value in the upstream code. The upstream `docker run` example does not set the tag. If you use that example, the tool sends every torrent in qBittorrent to TorBox. This includes the torrents that you already have. The tool then deletes each original torrent and adds a changed copy. It does not delete your files.
+
+**Fix:** The tag now defaults to `qbitdebrid`. If the tag is empty, the tool does not start.
+
+### Problem 5: Debug logs show your API key (low importance)
+
+The tool sends your API key in a web address when it asks TorBox for a download link. If you set `LOG_LEVEL=DEBUG`, the logs show that full address.
+
+**Fix:** The logs replace your API key, the proxy secret, and your qBittorrent password with `***REDACTED***`, also in debug mode.
+
+### Other findings
+
+- **The tool probably does not work on Windows.** The upstream tool uses one setting (`PROXY_HOST`) for two jobs: the address that it listens on, and the address in the web seed link. The Docker setup sets this value to `0.0.0.0`. Windows usually does not let programs connect to `0.0.0.0`.
+  **Fix:** A new setting, `PROXY_PUBLIC_HOST` (default `127.0.0.1`), sets the address in the web seed link.
+- **The Docker Hub image is not verified.** Nobody can confirm that the Docker Hub image (`akhilrana/qbitdebrid`) is the same as the code on GitHub. It also does not contain these fixes.
+  **Fix:** Build the image from this repository with `docker compose up -d --build`.
+- **The tool can select the wrong file.** The upstream tool selects files with a loose name match. In rare cases, it can send the wrong file. qBittorrent checks each piece, so the wrong data is rejected, not saved. The download then stops.
+  **Fix:** The tool uses an exact match first, then a full path-segment match. It refuses an ambiguous match.
+- **Error messages can contain a download link.** The upstream proxy sends the full error text in its HTTP responses. That text can contain the signed TorBox download link.
+  **Fix:** The proxy now sends a general error message.
+
+New tests are in `tests/test_patches.py`. See `PATCHES.md` for setup.
 
 ---
 

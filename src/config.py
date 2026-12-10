@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     # Parallel connections to TorBox per file, and the size of each part. 1 = old single-connection mode.
     proxy_parallel_segments: int = 6
     proxy_segment_mb: int = 8
+    # Web seed URLs per TorBox torrent. qBittorrent opens one connection per URL, so
+    # requests overlap instead of waiting for each other. 1 = old behavior.
+    web_seeds_per_torrent: int = 4
     # opt-in:  only torrents with TORRENT_PROCESS_TAG go through TorBox.
     # opt-out: new, incomplete, public torrents go through TorBox unless they have
     #          TORRENT_EXCLUDE_TAG. Older torrents still need TORRENT_PROCESS_TAG.

@@ -27,6 +27,21 @@ class ActiveStream:
     is_reading: bool = False
 
 
+class _Segment:
+    """One aligned part of a file in the shared cache. Readers wait on `cond` and get
+    bytes as soon as they arrive, while the fetch task is still running."""
+    __slots__ = ("buf", "done", "error", "cond", "task", "last_used", "readers")
+
+    def __init__(self):
+        self.buf = bytearray()
+        self.done = False
+        self.error: Optional[BaseException] = None
+        self.cond = asyncio.Condition()
+        self.task: Optional[asyncio.Task] = None
+        self.last_used = time.time()
+        self.readers = 0
+
+
 class StreamingService:
     def __init__(
         self,
@@ -58,6 +73,12 @@ class StreamingService:
             headers={"User-Agent": user_agent}
         )
         
+        # Shared segment cache: every connection from qBittorrent (one per web seed URL)
+        # reads from the same parts, so several connections never download twice.
+        self._segments: Dict[str, Dict[int, _Segment]] = {}
+        self._fetch_sem = asyncio.Semaphore(max(2, self.parallel_segments * 2))
+        self._ranges_ok = True
+
         self._file_sizes: Dict[str, int] = {}
         self._active_streams: Dict[str, ActiveStream] = {}
         
@@ -69,6 +90,12 @@ class StreamingService:
             self._cleanup_task.cancel()
             
         tasks_to_await = []
+        for segs in self._segments.values():
+            for s in segs.values():
+                if s.task and not s.task.done():
+                    s.task.cancel()
+                    tasks_to_await.append(s.task)
+        self._segments.clear()
         for stream_id, stream in list(self._active_streams.items()):
             if stream.worker_task and not stream.worker_task.done():
                 stream.worker_task.cancel()
@@ -93,6 +120,12 @@ class StreamingService:
                     to_delete.append(stream_id)
             for sid in to_delete:
                 del self._active_streams[sid]
+            for url, segs in list(self._segments.items()):
+                if segs and all(now - s.last_used > 60 and s.readers == 0 for s in segs.values()):
+                    for s in segs.values():
+                        if s.task and not s.task.done():
+                            s.task.cancel()
+                    del self._segments[url]
 
     async def _prefetch_worker(self, stream_id: str, url: str, headers: dict, queue: asyncio.Queue, stream: ActiveStream, file_size: int):
         """Downloads continuously from the provider and pushes chunks into the bounded memory queue."""
@@ -233,6 +266,102 @@ class StreamingService:
                 if pending:
                     await asyncio.gather(*(t for t, _ in pending), return_exceptions=True)
 
+    # ---------------- shared segment cache ----------------
+
+    async def _fetch_segment(self, url: str, file_size: int, idx: int, seg: _Segment) -> None:
+        start = idx * self.segment_size
+        end = min(start + self.segment_size, file_size) - 1
+        timeout = aiohttp.ClientTimeout(total=None, connect=10.0, sock_read=15.0)
+        try:
+            async with self._fetch_sem:
+                for attempt in range(6):
+                    pos = start + len(seg.buf)
+                    try:
+                        async with self.session.get(url, headers={"Range": f"bytes={pos}-{end}"},
+                                                    timeout=timeout, allow_redirects=True) as resp:
+                            if resp.status == 200:
+                                self._ranges_ok = False
+                                raise _RangeNotHonored()
+                            if resp.status != 206:
+                                raise aiohttp.ClientResponseError(resp.request_info, resp.history,
+                                                                  status=resp.status, message="bad status")
+                            async for data in resp.content.iter_chunked(256 * 1024):
+                                room = end + 1 - (start + len(seg.buf))
+                                if room <= 0:
+                                    break
+                                async with seg.cond:
+                                    seg.buf.extend(data[:room])
+                                    seg.cond.notify_all()
+                        if start + len(seg.buf) > end:
+                            break
+                        raise aiohttp.ClientPayloadError(f"short segment at {start + len(seg.buf)}")
+                    except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+                        logger.warning("segment_retry", idx=idx, resume_at=start + len(seg.buf),
+                                       attempt=attempt + 1, error=str(e))
+                        await asyncio.sleep(0.5 * (attempt + 1))
+                else:
+                    raise RuntimeError(f"segment {idx} failed after retries")
+        except asyncio.CancelledError:
+            seg.error = seg.error or RuntimeError("segment cancelled")
+            raise
+        except BaseException as e:
+            seg.error = e
+        finally:
+            async with seg.cond:
+                seg.done = True
+                seg.cond.notify_all()
+
+    def _ensure_segments(self, url: str, file_size: int, first_idx: int) -> Dict[int, _Segment]:
+        segs = self._segments.setdefault(url, {})
+        last_idx = (file_size - 1) // self.segment_size
+        for i in range(first_idx, min(first_idx + self.parallel_segments, last_idx + 1)):
+            s = segs.get(i)
+            if s is None or (s.done and s.error is not None and s.readers == 0):
+                s = _Segment()
+                segs[i] = s
+                s.task = asyncio.create_task(self._fetch_segment(url, file_size, i, s))
+        # Never evict the parts this reader is about to use.
+        self._evict(protect=(url, first_idx, first_idx + self.parallel_segments))
+        return segs
+
+    def _evict(self, protect: Optional[Tuple[str, int, int]] = None) -> None:
+        cap = self.prefetch_mb * 1024 * 1024
+        all_segs = [(url, i, s) for url, segs in self._segments.items() for i, s in segs.items()]
+        total = sum(len(s.buf) for _, _, s in all_segs)
+        if total <= cap:
+            return
+        for url, i, s in sorted(all_segs, key=lambda x: x[2].last_used):
+            if total <= cap:
+                break
+            if protect and url == protect[0] and protect[1] <= i < protect[2]:
+                continue
+            if s.done and s.readers == 0:
+                total -= len(s.buf)
+                del self._segments[url][i]
+
+    async def _cached_body(self, url: str, file_size: int, start: int, end: int, request: Any) -> AsyncIterator[bytes]:
+        pos = start
+        while pos <= end:
+            if await request.is_disconnected():
+                return
+            idx = pos // self.segment_size
+            segs = self._ensure_segments(url, file_size, idx)
+            seg = segs[idx]
+            seg.readers += 1
+            try:
+                off = pos - idx * self.segment_size
+                async with seg.cond:
+                    await seg.cond.wait_for(lambda: len(seg.buf) > off or seg.done)
+                seg.last_used = time.time()
+                if len(seg.buf) <= off:
+                    raise seg.error or RuntimeError("segment ended early")
+                stop = min(len(seg.buf), end - idx * self.segment_size + 1)
+                data = bytes(seg.buf[off:stop])
+            finally:
+                seg.readers -= 1
+            yield data
+            pos += len(data)
+
     async def stream_range(
         self,
         url: str,
@@ -243,6 +372,22 @@ class StreamingService:
     ) -> Tuple[int, dict[str, str], AsyncIterator[bytes]]:
         if headers is None:
             headers = {}
+
+        if self.parallel_segments > 1 and file_size and self._ranges_ok and not headers:
+            req_start, req_end = 0, file_size - 1
+            try:
+                a, _, b = range_header.replace("bytes=", "").partition("-")
+                req_start = int(a) if a else 0
+                req_end = min(int(b), file_size - 1) if b else file_size - 1
+            except Exception:
+                pass
+            response_headers = {
+                "Accept-Ranges": "bytes",
+                "Connection": "keep-alive",
+                "Content-Length": str(req_end - req_start + 1),
+                "Content-Range": f"bytes {req_start}-{req_end}/{file_size}",
+            }
+            return 206, response_headers, self._cached_body(url, file_size, req_start, req_end, request)
 
         # 1. Parse the requested range
         req_start = 0

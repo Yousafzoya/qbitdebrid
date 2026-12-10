@@ -26,7 +26,9 @@ class AutomationDaemon:
         exclude_tag: str = "normal",
         process_mode: str = "opt-in",
         originals_dir: Optional[str] = None,
+        web_seeds: int = 4,
     ):
+        self.web_seeds = max(1, min(8, int(web_seeds)))
         # Copies of original .torrent files, used to change a torrent back to normal.
         self.originals_dir = originals_dir
         self._reverting: set[str] = set()
@@ -103,6 +105,11 @@ class AutomationDaemon:
 
         except Exception as e:
             logger.debug("poll_torrents_error", error=str(e))
+
+    def _web_seed_urls(self, original_hash: str) -> list[str]:
+        base = f"http://{self.proxy_host}:{self.proxy_port}"
+        prefixes = ["/proxy"] + [f"/proxy{n}" for n in range(2, self.web_seeds + 1)]
+        return [f"{base}{p}/{self.proxy_secret}/{original_hash}/" for p in prefixes]
 
     def _tags(self, torrent: TorrentInfo) -> list[str]:
         return [t.strip() for t in torrent.tags.split(",") if t.strip()]
@@ -381,8 +388,7 @@ class AutomationDaemon:
             # so the swapped torrent announced the real IP before trackers were removed.
             for key in (b"announce", b"announce-list", b"nodes", b"httpseeds"):
                 decoded.pop(key, None)
-            web_seed_url = f"http://{self.proxy_host}:{self.proxy_port}/proxy/{self.proxy_secret}/{latest_torrent.hash}/"
-            decoded[b"url-list"] = web_seed_url.encode("utf-8")
+            decoded[b"url-list"] = [u.encode("utf-8") for u in self._web_seed_urls(latest_torrent.hash)]
             
             # Store the original hash, priorities, and play/pause state securely in the torrent comment
             comment_str = f"qbitdebrid_original_hash:{latest_torrent.info_hash}"
@@ -430,10 +436,13 @@ class AutomationDaemon:
             # Remove trackers to force pure Web Seed mode
             await self.qbit_controller.remove_trackers(torrent.hash)
             
-            # Limit to exactly 1 connection to force a single stable stream
+            # PATCH: one connection per web seed URL (the original allowed exactly 1).
             await self.qbit_controller.set_max_connections(
-                torrent.hash, max_connections=1
+                torrent.hash, max_connections=self.web_seeds
             )
+            # Torrents swapped by an older version have one web seed: add the others.
+            if self.web_seeds > 1 and torrent.info_hash:
+                await self.qbit_controller.add_web_seeds(torrent.hash, self._web_seed_urls(torrent.info_hash))
 
             torrent.isolation_applied = True
             logger.info("isolation_applied", name=torrent.name)

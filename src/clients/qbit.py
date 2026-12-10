@@ -262,6 +262,17 @@ class QBitController:
             logger.error("qbit_add_raw_failed", error=str(e))
             return False
 
+    async def add_web_seeds(self, torrent_hash: str, urls: list[str]) -> None:
+        """Adds the web seed URLs that the torrent does not have yet (qBittorrent 5.x)."""
+        try:
+            have = {w.get("url") for w in self.client.torrents_webseeds(torrent_hash=torrent_hash)}
+            missing = [u for u in urls if u not in have]
+            if missing:
+                self.client.torrents_add_webseeds(torrent_hash=torrent_hash, urls=missing)
+                logger.info("web_seeds_added", torrent_hash=torrent_hash, count=len(missing))
+        except Exception as e:
+            logger.warning("web_seeds_not_added", torrent_hash=torrent_hash, error=str(e))
+
     async def add_magnet(self, magnet: str, save_path: str, tags: str) -> bool:
         try:
             self.client.torrents_add(urls=magnet, save_path=save_path, tags=tags, is_paused=False)

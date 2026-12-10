@@ -61,6 +61,7 @@ async def main():
             exclude_tag=settings.torrent_exclude_tag,
             process_mode=settings.process_mode,
             originals_dir=settings.originals_dir,
+            web_seeds=settings.web_seeds_per_torrent,
         )
 
         proxy = ProxyServer(settings, daemon)

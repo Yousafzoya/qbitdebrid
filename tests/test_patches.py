@@ -137,7 +137,8 @@ def test_daemon_stops_before_upload_and_strips_trackers():
     dec = bencode.decode(data)
     assert b"announce" not in dec and b"announce-list" not in dec
     assert dec[b"info"][b"private"] == 1
-    assert dec[b"url-list"] == f"http://127.0.0.1:8593/proxy/SECRETSECRETSECRETSECRET/{H}/".encode()
+    assert dec[b"url-list"] == [f"http://127.0.0.1:8593/{p}/SECRETSECRETSECRETSECRET/{H}/".encode()
+                                for p in ("proxy", "proxy2", "proxy3", "proxy4")]
     assert kw["stop_condition"] is None  # user had it running -> keep running after swap
 
 def test_untagged_torrent_untouched():
@@ -365,3 +366,24 @@ def test_removing_keep_tag_after_change_back_sends_it_to_torbox_again():
         for _ in range(30): await asyncio.sleep(0)
     q.log.clear(); asyncio.run(poll()); assert "torbox_upload" not in q.log, "keep tag -> stays normal"
     back.tags = "";  asyncio.run(poll()); assert "torbox_upload" in q.log, "tag removed -> back to TorBox"
+
+
+def test_web_seed_count_is_configurable_and_capped():
+    d1 = AutomationDaemon(None, None, proxy_secret="S" * 24, web_seeds=1)
+    assert d1._web_seed_urls("ab") == [f"http://127.0.0.1:8888/proxy/{'S'*24}/ab/"]
+    d9 = AutomationDaemon(None, None, proxy_secret="S" * 24, web_seeds=20)
+    assert len(d9._web_seed_urls("ab")) == 8 and d9._web_seed_urls("ab")[-1].split("/")[3] == "proxy8"
+
+def test_proxy_serves_all_web_seed_prefixes_and_checks_secret():
+    import httpx
+    from qbitdebrid.api.proxy import ProxyServer
+    async def go():
+        s = Settings(torbox_api_key="x", proxy_secret=SEC, _env_file=None)
+        app = ProxyServer(s, FakeDaemon()).app
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+            ok = [(await c.get(f"/{p}/{SEC}/{H}/f.bin")).status_code for p in ("proxy", "proxy2", "proxy8")]
+            bad = (await c.get(f"/proxy3/wrongwrongwrongwrongwrong1/{H}/f.bin")).status_code
+            none = (await c.get(f"/proxy9/{SEC}/{H}/f.bin")).status_code
+            return ok, bad, none
+    ok, bad, none = asyncio.run(go())
+    assert ok == [404, 404, 404] and bad == 403 and none == 404

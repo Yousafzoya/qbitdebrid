@@ -48,7 +48,6 @@ class ProxyServer:
         async def health_check():
             return {"status": "ok"}
 
-        @self.app.api_route("/proxy/{secret}/{info_hash}/{file_path:path}", methods=["GET", "HEAD"])
         async def stream_file(
             secret: str,
             info_hash: str,
@@ -114,5 +113,11 @@ class ProxyServer:
                 logger.error("proxy_error", info_hash=info_hash, error=str(e))
                 # Generic message: exception text can contain the signed CDN URL.
                 raise HTTPException(status_code=500, detail="Proxy error")
+
+        # PATCH: /proxy/ plus /proxy2/ ... /proxy8/ all serve the same files. Each is a
+        # separate web seed URL to qBittorrent, which opens one connection per URL.
+        for prefix in ["/proxy"] + [f"/proxy{n}" for n in range(2, 9)]:
+            self.app.add_api_route(prefix + "/{secret}/{info_hash}/{file_path:path}",
+                                   stream_file, methods=["GET", "HEAD"])
 
 

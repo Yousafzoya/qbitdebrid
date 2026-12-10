@@ -371,8 +371,10 @@ def test_removing_keep_tag_after_change_back_sends_it_to_torbox_again():
 def test_web_seed_count_is_configurable_and_capped():
     d1 = AutomationDaemon(None, None, proxy_secret="S" * 24, web_seeds=1)
     assert d1._web_seed_urls("ab") == [f"http://127.0.0.1:8888/proxy/{'S'*24}/ab/"]
-    d9 = AutomationDaemon(None, None, proxy_secret="S" * 24, web_seeds=20)
-    assert len(d9._web_seed_urls("ab")) == 8 and d9._web_seed_urls("ab")[-1].split("/")[3] == "proxy8"
+    d20 = AutomationDaemon(None, None, proxy_secret="S" * 24, web_seeds=20)
+    assert len(d20._web_seed_urls("ab")) == 20 and d20._web_seed_urls("ab")[-1].split("/")[3] == "proxy20"
+    d99 = AutomationDaemon(None, None, proxy_secret="S" * 24, web_seeds=99)
+    assert len(d99._web_seed_urls("ab")) == 32
 
 def test_proxy_serves_all_web_seed_prefixes_and_checks_secret():
     import httpx
@@ -381,9 +383,9 @@ def test_proxy_serves_all_web_seed_prefixes_and_checks_secret():
         s = Settings(torbox_api_key="x", proxy_secret=SEC, _env_file=None)
         app = ProxyServer(s, FakeDaemon()).app
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
-            ok = [(await c.get(f"/{p}/{SEC}/{H}/f.bin")).status_code for p in ("proxy", "proxy2", "proxy8")]
+            ok = [(await c.get(f"/{p}/{SEC}/{H}/f.bin")).status_code for p in ("proxy", "proxy2", "proxy8", "proxy20", "proxy32")]
             bad = (await c.get(f"/proxy3/wrongwrongwrongwrongwrong1/{H}/f.bin")).status_code
-            none = (await c.get(f"/proxy9/{SEC}/{H}/f.bin")).status_code
+            none = (await c.get(f"/proxy33/{SEC}/{H}/f.bin")).status_code
             return ok, bad, none
     ok, bad, none = asyncio.run(go())
-    assert ok == [404, 404, 404] and bad == 403 and none == 404
+    assert ok == [404] * 5 and bad == 403 and none == 404

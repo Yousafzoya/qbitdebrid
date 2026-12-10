@@ -28,7 +28,7 @@ class AutomationDaemon:
         originals_dir: Optional[str] = None,
         web_seeds: int = 4,
     ):
-        self.web_seeds = max(1, min(8, int(web_seeds)))
+        self.web_seeds = max(1, min(32, int(web_seeds)))
         # Copies of original .torrent files, used to change a torrent back to normal.
         self.originals_dir = originals_dir
         self._reverting: set[str] = set()

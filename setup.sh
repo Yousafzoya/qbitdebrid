@@ -95,6 +95,8 @@ fi
 [[ $DRY -eq 1 ]] && { say "Dry run: .env written, Docker skipped."; exit 0; }
 
 say "\nBuilding and starting the container. The first build takes a few minutes..."
+# Remove a qbitdebrid container left by an older folder. It holds no data; all settings are in .env.
+docker rm -f qbitdebrid >/dev/null 2>&1 || true
 docker compose up -d --build
 
 for _ in $(seq 30); do

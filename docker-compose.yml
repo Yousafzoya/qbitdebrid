@@ -1,3 +1,6 @@
+# Fixed project name, so a new download folder replaces the old container instead of conflicting.
+name: qbitdebrid
+
 services:
   qbitdebrid:
     build:

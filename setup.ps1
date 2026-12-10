@@ -154,6 +154,8 @@ if ($DryRun) { Say "Dry run: .env written, Docker skipped." Yellow; exit 0 }
 
 # 3. Build and start
 Say "`nBuilding and starting the container. The first build takes a few minutes..." Cyan
+# Remove a qbitdebrid container left by an older folder. It holds no data; all settings are in .env.
+docker rm -f qbitdebrid *> $null
 docker compose up -d --build
 if ($LASTEXITCODE -ne 0) { Fail "docker compose failed. Read the messages above." }
 

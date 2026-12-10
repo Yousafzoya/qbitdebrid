@@ -262,6 +262,14 @@ class QBitController:
             logger.error("qbit_add_raw_failed", error=str(e))
             return False
 
+    async def add_magnet(self, magnet: str, save_path: str, tags: str) -> bool:
+        try:
+            self.client.torrents_add(urls=magnet, save_path=save_path, tags=tags, is_paused=False)
+            return True
+        except Exception as e:
+            logger.error("qbit_add_magnet_failed", error=str(e))
+            return False
+
     async def delete_torrent(self, torrent_hash: str, delete_files: bool = False) -> bool:
         try:
             self.client.torrents_delete(delete_files=delete_files, torrent_hashes=torrent_hash)

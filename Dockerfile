@@ -48,6 +48,9 @@ COPY --from=builder --chown=qbitdebrid:qbitdebrid /root/.local /home/qbitdebrid/
 COPY --chown=qbitdebrid:qbitdebrid src/ /app/qbitdebrid
 
 # Switch to the non-root security context
+# Folder for copies of original .torrent files (mounted as a named volume).
+RUN mkdir -p /data/originals && chown -R qbitdebrid:qbitdebrid /data
+
 USER qbitdebrid
 
 # Expose the default HTTP seed proxy port

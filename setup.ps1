@@ -191,11 +191,13 @@ Say "`n=== How to use it (mode: $fMode) ===" Cyan
 if ($fMode -eq "opt-out") {
     Say "Every NEW torrent goes through TorBox automatically."
     Say "To keep a torrent off TorBox, give it the tag '$fOut' in the Add Torrent window."
+    Say "To change a TorBox torrent back to normal, add the tag '$fOut' to it."
     Say "Older torrents: give them the tag '$fIn' to send them through TorBox."
     Say "Complete and private-tracker torrents are skipped unless you tag them '$fIn'."
 } else {
     Say "Only torrents with the tag '$fIn' go through TorBox."
     Say "Torrents without the tag are never touched."
+    Say "To change a TorBox torrent back to normal, add the tag '$fOut' to it."
 }
 Say "Magnet links: set 'Stop condition' to 'Metadata received' in the Add Torrent window."
 Say "`nStop:     docker compose down"

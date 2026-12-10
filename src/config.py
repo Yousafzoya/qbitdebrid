@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     torrent_process_tag: str = "qbitdebrid"
     # Torrents with this tag are never touched, in either mode.
     torrent_exclude_tag: str = "normal"
+    # Where copies of original .torrent files are kept (a Docker volume in docker-compose.yml).
+    originals_dir: str = "data/originals"
 
     @field_validator("proxy_secret")
     @classmethod

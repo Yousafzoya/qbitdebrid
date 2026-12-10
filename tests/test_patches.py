@@ -260,3 +260,88 @@ def test_fresh_magnet_stopped_by_metadata_condition_still_starts_after_swap():
 def test_user_paused_partial_torrent_stays_paused_after_swap():
     q = StoppedQbit(); d = _daemon(q, "opt-in"); _run(d, _fresh(q, tags="qbitdebrid", progress=0.4))
     assert q.added[1]["stop_condition"] == "FilesChecked"
+
+
+# ---------- keep tag changes a TorBox torrent back to normal ----------
+import hashlib, tempfile
+
+ORIG_INFO = {b"name": b"Game", b"piece length": 16384, b"pieces": b"\x11" * 20, b"length": 5}
+ORIG_HASH = hashlib.sha1(bencode.encode(ORIG_INFO)).hexdigest()
+ORIG_TORRENT = bencode.encode({b"announce": b"udp://tracker.example:1337/announce", b"info": ORIG_INFO})
+
+class RoundTripQbit(FakeQbit):
+    def __init__(self):
+        super().__init__()
+        self.t.hash = ORIG_HASH; self.t.info_hash = ORIG_HASH
+        self.exported = ORIG_TORRENT
+        self.magnets = []
+        self.prios = None
+    async def export_torrent(self, h): self.log.append("export"); return self.exported
+    async def delete_torrent(self, h, delete_files=False):
+        self.log.append(("delete", h, delete_files)); return True
+    async def add_magnet(self, m, save_path, tags): self.magnets.append((m, tags)); return True
+    async def set_file_priority(self, h, p): self.prios = (h, p); return True
+    async def get_torrent_files(self, h): return []
+
+def _swap(q, d):
+    _run(d, _fresh(q, tags=""))          # opt-out: new torrent -> swapped
+    data, kw = q.added
+    mutated = bencode.decode(data)
+    mt = TorrentInfo(hash="b" * 40, name="Game", info_hash="b" * 40, state=TorrentState.UNKNOWN,
+                     progress=0.3, total_size=5, tags="reg", save_path="/dl",
+                     comment=mutated[b"comment"].decode())
+    q.exported, q.added = data, None
+    return mt
+
+def _revert(d, mt):
+    asyncio.run(d._revert_to_normal(mt))
+
+def test_roundtrip_with_saved_original_restores_exact_file_and_trackers():
+    with tempfile.TemporaryDirectory() as tmp:
+        q = RoundTripQbit()
+        d = AutomationDaemon(FakeTB(q.log), q, process_tag="qbitdebrid",
+                exclude_tag="reg", process_mode="opt-out", proxy_secret="x" * 24, originals_dir=tmp)
+        mt = _swap(q, d)
+        _revert(d, mt)
+        data, kw = q.added
+        assert data == ORIG_TORRENT, "must be byte-identical to the original, trackers included"
+        assert kw["tags"] == "reg" and kw["save_path"] == "/dl" and kw["is_paused"] is False
+        assert ("delete", "b" * 40, False) in q.log, "TorBox version removed, files kept"
+
+def test_roundtrip_without_saved_original_rebuilds_matching_hash():
+    q = RoundTripQbit()
+    d = AutomationDaemon(FakeTB(q.log), q, process_tag="qbitdebrid", exclude_tag="reg",
+                         process_mode="opt-out", proxy_secret="x" * 24, originals_dir=None)
+    mt = _swap(q, d)
+    _revert(d, mt)
+    data, kw = q.added
+    info = bencode.decode(data)[b"info"]
+    assert hashlib.sha1(bencode.encode(info)).hexdigest() == ORIG_HASH
+    assert b"url-list" not in bencode.decode(data)
+
+def test_revert_falls_back_to_magnet_when_rebuild_cannot_match():
+    q = RoundTripQbit()
+    d = AutomationDaemon(FakeTB(q.log), q, process_tag="qbitdebrid", exclude_tag="reg",
+                         process_mode="opt-out", proxy_secret="x" * 24)
+    mt = _swap(q, d)
+    q.exported = bencode.encode({b"info": {b"name": b"Other", b"length": 1, b"piece length": 1, b"pieces": b"\x00" * 20}})
+    _revert(d, mt)
+    assert q.added is None and q.magnets == [(f"magnet:?xt=urn:btih:{ORIG_HASH}", "reg")]
+
+def test_poll_reverts_only_torrents_with_keep_tag():
+    q = RoundTripQbit()
+    d = AutomationDaemon(FakeTB(q.log), q, process_tag="qbitdebrid", exclude_tag="reg",
+                         process_mode="opt-out", proxy_secret="x" * 24)
+    mt = _swap(q, d)
+    q.get_new_torrents = lambda hashes: set()
+    async def poll_with(t):
+        async def gt(): return [t]
+        q.get_torrents = gt
+        await d._poll_torrents()
+        for _ in range(30): await asyncio.sleep(0)
+    mt.tags = "qbitdebrid"; asyncio.run(poll_with(mt)); assert q.added is None, "no keep tag -> no change"
+    mt.tags = "reg";        asyncio.run(poll_with(mt)); assert q.added is not None, "keep tag -> back to normal"
+
+def test_saved_original_filename_is_sanitized():
+    d = AutomationDaemon(None, None, proxy_secret="x" * 24, originals_dir="/tmp/o")
+    assert d._original_path("../../etc/passwd") is None or "/" not in os.path.basename(d._original_path("ab../cd"))

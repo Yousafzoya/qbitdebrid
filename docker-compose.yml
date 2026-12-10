@@ -15,6 +15,9 @@ services:
     # Docker Desktop (Windows/macOS) has this name already; this line adds it on Linux.
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    volumes:
+      # Named volume: survives rebuilds and new download folders.
+      - qbitdebrid-data:/data
     env_file:
       - .env
     environment:
@@ -22,6 +25,8 @@ services:
       - PROXY_HOST=0.0.0.0
       # Address qBittorrent (on the host) uses to reach the proxy through the port above.
       - PROXY_PUBLIC_HOST=127.0.0.1
+      # Copies of original .torrent files, so the keep tag can change a torrent back.
+      - ORIGINALS_DIR=/data/originals
       # Ensure logs are formatted as JSON inside Docker for optimal log engine ingestion
       - LOG_FORMAT=json
     # Cap memory and CPU usage to keep the proxy lightweight
@@ -30,3 +35,6 @@ services:
         limits:
           cpus: '0.50'
           memory: 1G
+
+volumes:
+  qbitdebrid-data:

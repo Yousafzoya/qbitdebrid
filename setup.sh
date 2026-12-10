@@ -114,6 +114,7 @@ say "\n=== How to use it (mode: ${f_mode:-opt-in}) ==="
 if [[ "$f_mode" == "opt-out" ]]; then
   say "Every NEW torrent goes through TorBox automatically.
 To keep a torrent off TorBox, give it the tag '$f_out' in the Add Torrent window.
+To change a TorBox torrent back to normal, add the tag '$f_out' to it.
 Older, complete, and private-tracker torrents: tag them '$f_in' to send them through TorBox."
 else
   say "Only torrents with the tag '$f_in' go through TorBox. Torrents without the tag are never touched."

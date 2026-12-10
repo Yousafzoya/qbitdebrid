@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import os
 import time
 from typing import Optional
 
@@ -23,7 +25,11 @@ class AutomationDaemon:
         proxy_secret: str = "",
         exclude_tag: str = "normal",
         process_mode: str = "opt-in",
+        originals_dir: Optional[str] = None,
     ):
+        # Copies of original .torrent files, used to change a torrent back to normal.
+        self.originals_dir = originals_dir
+        self._reverting: set[str] = set()
         if process_mode not in ("opt-in", "opt-out"):
             raise ValueError("process_mode must be 'opt-in' or 'opt-out'")
         if not exclude_tag or exclude_tag == process_tag:
@@ -85,6 +91,13 @@ class AutomationDaemon:
                     )
                     if torrent:
                         await self._process_new_torrent(torrent)
+
+            # PATCH: the keep tag on a TorBox torrent changes it back to a normal torrent.
+            for t in current_torrents:
+                if (t.hash not in self._reverting and self._is_mutated(t)
+                        and self.exclude_tag in self._tags(t)):
+                    self._reverting.add(t.hash)
+                    asyncio.create_task(self._revert_to_normal(t))
 
         except Exception as e:
             logger.debug("poll_torrents_error", error=str(e))
@@ -201,6 +214,102 @@ class AutomationDaemon:
         self._known_torrents[torrent.hash] = torrent
         self.qbit_controller.track_torrent(torrent.hash)
 
+    # ---------- change a TorBox torrent back to a normal torrent ----------
+
+    @staticmethod
+    def _original_hash_from_comment(comment: str) -> Optional[str]:
+        for part in (comment or "").split("|"):
+            if part.startswith("qbitdebrid_original_hash:"):
+                return part.split(":", 1)[1].strip().lower() or None
+        return None
+
+    def _original_path(self, info_hash: str) -> Optional[str]:
+        if not self.originals_dir or not info_hash:
+            return None
+        safe = "".join(c for c in info_hash.lower() if c in "0123456789abcdef")
+        return os.path.join(self.originals_dir, f"{safe}.torrent") if safe else None
+
+    def _save_original(self, info_hash: str, torrent_data: bytes) -> None:
+        path = self._original_path(info_hash)
+        if not path:
+            return
+        try:
+            os.makedirs(self.originals_dir, exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(torrent_data)
+        except Exception as e:
+            logger.warning("original_torrent_not_saved", error=str(e))
+
+    @staticmethod
+    def _rebuild_original(mutated_data: bytes, original_hash: str) -> Optional[bytes]:
+        """Undo our changes to the info dict (source, private) and keep the result
+        only if its SHA-1 equals the original info hash. Trackers cannot be restored."""
+        try:
+            info = dict(bencode.decode(mutated_data)[b"info"])
+        except Exception:
+            return None
+        info.pop(b"source", None)
+        for keep_private in (False, True):
+            candidate = dict(info)
+            if not keep_private:
+                candidate.pop(b"private", None)
+            if hashlib.sha1(bencode.encode(candidate)).hexdigest() == original_hash:
+                return bencode.encode({b"info": candidate})
+        return None
+
+    async def _revert_to_normal(self, torrent: TorrentInfo) -> None:
+        name = torrent.name
+        try:
+            original_hash = self._original_hash_from_comment(torrent.comment)
+            if not original_hash:
+                logger.error("revert_missing_original_hash", name=name)
+                return
+
+            # 1. Saved copy of the original (has its trackers), 2. rebuilt copy, 3. magnet.
+            data, source = None, None
+            path = self._original_path(original_hash)
+            if path and os.path.exists(path):
+                with open(path, "rb") as f:
+                    data, source = f.read(), "saved_original"
+            if data is None:
+                current = await self.qbit_controller.export_torrent(torrent.hash)
+                if current:
+                    data = self._rebuild_original(current, original_hash)
+                    source = "rebuilt_without_trackers" if data else None
+            magnet = f"magnet:?xt=urn:btih:{original_hash}"
+
+            files = await self.qbit_controller.get_torrent_files(torrent.hash)
+            prios = {f.index: f.priority for f in files if f.priority != 1}
+
+            if not await self.qbit_controller.delete_torrent(torrent.hash, delete_files=False):
+                logger.error("revert_remove_failed", name=name)
+                return
+
+            if data is not None:
+                added = await self.qbit_controller.add_raw_torrent(
+                    data, save_path=torrent.save_path, tags=torrent.tags, is_paused=False)
+            else:
+                source = "magnet"
+                added = await self.qbit_controller.add_magnet(
+                    magnet, save_path=torrent.save_path, tags=torrent.tags)
+
+            if not added:
+                # Files are kept. Tell the user exactly what to add back by hand.
+                logger.error("revert_add_failed_add_this_magnet_by_hand", name=name, magnet=magnet)
+                return
+
+            if prios and data is not None:
+                for _ in range(10):
+                    await asyncio.sleep(1)
+                    if await self.qbit_controller.set_file_priority(original_hash, prios):
+                        break
+
+            logger.info("reverted_to_normal_torrent", name=name, source=source)
+        except Exception as e:
+            logger.error("revert_error", name=name, error=str(e))
+        finally:
+            self._reverting.discard(torrent.hash)
+
     async def _wait_and_mutate_task(self, torrent: TorrentInfo, was_paused: bool = False) -> None:
         """Background task to wait for TorBox, capture current state, and mutate seamlessly."""
         try:
@@ -222,6 +331,8 @@ class AutomationDaemon:
                     if not was_paused:
                         await self.qbit_controller.start_torrent(torrent.hash)
                     return
+
+            self._save_original(torrent.info_hash, torrent_data)
                 
             # 2. Add to TorBox dashboard by uploading the raw .torrent
             success = await self.torbox_client.create_torrent(torrent.info_hash, torrent_data)

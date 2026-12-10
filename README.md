@@ -34,6 +34,11 @@ In both modes:
 - In opt-out mode, qBitdebrid skips torrents that were added before it started, complete torrents, and private-tracker torrents, unless they have the send tag. This keeps it from sweeping up your existing and seeding torrents.
 - In opt-out mode, qBitdebrid checks a new torrent within about 3 seconds, so set the keep tag in the Add Torrent window, not afterwards.
 
+**Change a TorBox torrent back to normal:** add the keep tag (default `normal`) to it. qBitdebrid removes the TorBox version (your files stay), adds the original torrent again with its trackers, keeps your file selection, and starts it. qBittorrent then checks the files that are already downloaded and gets the rest from peers. The torrent stays in your TorBox account.
+- For torrents swapped by this version or later, qBitdebrid restores the exact original .torrent from a saved copy (Docker volume `qbitdebrid-data`).
+- For torrents swapped by an older version, there is no saved copy. qBitdebrid rebuilds the original and checks its hash, but the trackers are gone, so qBittorrent finds peers through DHT. If the rebuild fails, it adds a magnet link with the original hash.
+- Removing a tag never changes a torrent back. Only adding the keep tag does.
+
 **Magnet links:** a magnet link has no file list until qBittorrent downloads its metadata from the swarm. qBitdebrid waits for the metadata and then stops the torrent. For the shortest swarm contact, set **Stop condition** to **Metadata received** in the Add Torrent window.
 
 The setup scripts were also written by an AI. `setup.sh` was tested in dry-run mode. `setup.ps1` was reviewed but **not run**. Read them before you run them.

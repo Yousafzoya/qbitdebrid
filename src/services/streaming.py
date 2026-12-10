@@ -165,62 +165,73 @@ class StreamingService:
 
     async def _parallel_fetch(self, url: str, headers: dict, queue: asyncio.Queue,
                               offset: int, file_size: int, timeout: aiohttp.ClientTimeout) -> None:
-        """Downloads the next N segments at the same time and puts them into the
-        queue strictly in order. Memory in flight: parallel_segments x segment_size."""
+        """Downloads the next N segments at the same time. Data of the FIRST segment goes
+        to qBittorrent as it arrives (no wait for the whole segment), so qBittorrent never
+        sees a long silence and never drops the web seed. Later segments fill in the
+        background. A dropped connection resumes from the last byte it received."""
         base_headers = {k: v for k, v in headers.items() if k.lower() != "range"}
         connector = aiohttp.TCPConnector(limit=self.parallel_segments + 2)
 
         async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
 
-            async def fetch(start: int, end: int) -> bytes:
-                want = end - start + 1
-                last_error: Optional[BaseException] = None
-                for attempt in range(5):
-                    got = bytearray()
+            async def fetch_into(start: int, end: int, out: asyncio.Queue) -> None:
+                pos = start
+                for attempt in range(6):
                     try:
                         h = dict(base_headers)
-                        h["Range"] = f"bytes={start + len(got)}-{end}"
+                        h["Range"] = f"bytes={pos}-{end}"
                         async with session.get(url, headers=h, allow_redirects=True) as resp:
                             if resp.status == 200:
-                                raise _RangeNotHonored()
+                                await out.put(_RangeNotHonored())
+                                return
                             if resp.status != 206:
                                 raise aiohttp.ClientResponseError(resp.request_info, resp.history,
                                                                   status=resp.status, message="bad status")
-                            async for data in resp.content.iter_chunked(1024 * 1024):
-                                got.extend(data)
-                        if len(got) == want:
-                            return bytes(got)
-                        raise aiohttp.ClientPayloadError(f"short segment {len(got)}/{want}")
+                            async for data in resp.content.iter_chunked(512 * 1024):
+                                if pos + len(data) > end + 1:
+                                    data = data[:end + 1 - pos]
+                                if data:
+                                    await out.put(data)
+                                    pos += len(data)
+                                if pos > end:
+                                    break
+                        if pos > end:
+                            await out.put(None)        # segment complete
+                            return
+                        raise aiohttp.ClientPayloadError(f"short segment at {pos}")
                     except (aiohttp.ClientError, asyncio.TimeoutError) as e:
-                        last_error = e
-                        logger.warning("segment_retry", start=start, attempt=attempt + 1, error=str(e))
+                        logger.warning("segment_retry", start=start, resume_at=pos, attempt=attempt + 1, error=str(e))
                         await asyncio.sleep(0.5 * (attempt + 1))
-                raise last_error or RuntimeError("segment failed")
+                await out.put(RuntimeError(f"segment {start}-{end} failed after retries"))
 
-            pending: deque = deque()
+            pending: deque = deque()   # (task, per-segment queue), in file order
             first_offset = offset
             next_start = offset
             try:
                 while offset < file_size:
                     while len(pending) < self.parallel_segments and next_start < file_size:
                         end = min(next_start + self.segment_size, file_size) - 1
-                        pending.append(asyncio.create_task(fetch(next_start, end)))
+                        q: asyncio.Queue = asyncio.Queue()   # holds at most one segment
+                        pending.append((asyncio.create_task(fetch_into(next_start, end, q)), q))
                         next_start = end + 1
-                    try:
-                        data = await pending.popleft()
-                    except _RangeNotHonored:
+                    _, head_q = pending[0]
+                    item = await head_q.get()
+                    if item is None:
+                        pending.popleft()
+                        continue
+                    if isinstance(item, _RangeNotHonored):
                         if offset == first_offset:
-                            raise
+                            raise item
                         raise RuntimeError("server stopped honoring ranges mid-stream")
-                    for i in range(0, len(data), self.chunk_size):
-                        part = data[i:i + self.chunk_size]
-                        await queue.put(part)   # waits while qBittorrent is behind (bounded buffer)
-                        offset += len(part)
+                    if isinstance(item, BaseException):
+                        raise item
+                    await queue.put(item)   # waits while qBittorrent is behind (bounded buffer)
+                    offset += len(item)
             finally:
-                for t in pending:
+                for t, _ in pending:
                     t.cancel()
                 if pending:
-                    await asyncio.gather(*pending, return_exceptions=True)
+                    await asyncio.gather(*(t for t, _ in pending), return_exceptions=True)
 
     async def stream_range(
         self,

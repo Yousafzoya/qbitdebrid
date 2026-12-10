@@ -357,6 +357,7 @@ def test_removing_keep_tag_after_change_back_sends_it_to_torbox_again():
     assert ORIG_HASH not in q._tracked_hashes, "must be checked again after change back"
     q.get_new_torrents = lambda hashes: hashes - q._tracked_hashes
     back = _fresh(q, tags="reg", progress=0.3)   # the normal torrent, re-added just now
+    q.exported = ORIG_TORRENT                    # qBittorrent now exports the restored original
     async def poll():
         async def gt(): return [back]
         q.get_torrents = gt

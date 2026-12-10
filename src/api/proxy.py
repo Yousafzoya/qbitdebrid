@@ -17,7 +17,7 @@ _HASH_RE = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
 
 
 class ProxyServer:
-    def __init__(self, settings: Settings, daemon: AutomationDaemon):
+    def __init__(self, settings: Settings, daemon: AutomationDaemon, connection_limit=None):
         self.settings = settings
         self.daemon = daemon
         self.streaming_service = StreamingService(
@@ -26,6 +26,7 @@ class ProxyServer:
             max_connections=settings.proxy_max_connections,
             parallel_segments=settings.proxy_parallel_segments,
             segment_mb=settings.proxy_segment_mb,
+            connection_limit=connection_limit,
         )
         
         @asynccontextmanager

@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     host_downloads_dir: str = ""
     # Parallel TorBox connections per torrent in direct mode.
     direct_connections: int = 4
+    # Hard maximum of simultaneous connections to TorBox's download servers, shared by
+    # direct mode and web seeds. Too many connections from one IP get refused.
+    max_torbox_connections: int = 8
     # Resume state for direct downloads (inside the Docker volume).
     direct_state_dir: str = "data/direct"
     # opt-in:  only torrents with TORRENT_PROCESS_TAG go through TorBox.

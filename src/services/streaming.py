@@ -50,6 +50,7 @@ class StreamingService:
         max_connections: int = 16,
         parallel_segments: int = 4,
         segment_mb: int = 16,
+        connection_limit: Optional[asyncio.Semaphore] = None,
     ):
         # PATCH: parallel segment download. One TorBox connection gave about 5-6 MiB/s;
         # qBittorrent saw fast bursts from the buffer, then drops to that rate.
@@ -76,7 +77,8 @@ class StreamingService:
         # Shared segment cache: every connection from qBittorrent (one per web seed URL)
         # reads from the same parts, so several connections never download twice.
         self._segments: Dict[str, Dict[int, _Segment]] = {}
-        self._fetch_sem = asyncio.Semaphore(max(2, self.parallel_segments * 2))
+        # Shared with direct mode when given, so both together stay under one maximum.
+        self._fetch_sem = connection_limit or asyncio.Semaphore(max(2, self.parallel_segments * 2))
         self._ranges_ok = True
 
         self._file_sizes: Dict[str, int] = {}
@@ -274,7 +276,7 @@ class StreamingService:
         timeout = aiohttp.ClientTimeout(total=None, connect=10.0, sock_read=15.0)
         try:
             async with self._fetch_sem:
-                for attempt in range(6):
+                for attempt in range(8):
                     pos = start + len(seg.buf)
                     try:
                         async with self.session.get(url, headers={"Range": f"bytes={pos}-{end}"},
@@ -298,7 +300,7 @@ class StreamingService:
                     except (aiohttp.ClientError, asyncio.TimeoutError) as e:
                         logger.warning("segment_retry", idx=idx, resume_at=start + len(seg.buf),
                                        attempt=attempt + 1, error=str(e))
-                        await asyncio.sleep(0.5 * (attempt + 1))
+                        await asyncio.sleep(min(30, 2 ** attempt))
                 else:
                     raise RuntimeError(f"segment {idx} failed after retries")
         except asyncio.CancelledError:

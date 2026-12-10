@@ -37,6 +37,7 @@ class AutomationDaemon:
         self.host_downloads_dir = host_downloads_dir
         self.downloads_mount = downloads_mount
         self._direct_cancel: dict[str, asyncio.Event] = {}
+        self.direct_retry_base = 60.0   # seconds; first wait after TorBox was unreachable
         self.web_seeds = max(1, min(32, int(web_seeds)))
         # Copies of original .torrent files, used to change a torrent back to normal.
         self.originals_dir = originals_dir
@@ -316,7 +317,19 @@ class AutomationDaemon:
         self._direct_cancel[torrent.hash] = cancel
         await self.qbit_controller.add_tags(torrent.hash, "tb-downloading")
         try:
-            ok = await self.direct.download(info_hash, torrent.name, files, cancel)
+            for round_no in range(12):
+                ok = await self.direct.download(info_hash, torrent.name, files, cancel)
+                st = self.direct.status.get(info_hash)
+                if ok or cancel.is_set() or not (st and st.network_error):
+                    break
+                # TorBox's server refused or timed out. Web seeds use the same server, so a
+                # fallback would not help: keep the torrent stopped and try again later.
+                wait = min(600.0, self.direct_retry_base * (round_no + 1))
+                st.phase, st.error = "waiting", f"TorBox unreachable, retry in {int(wait)}s"
+                logger.warning("direct_torbox_unreachable_waiting", name=torrent.name, seconds=wait)
+                deadline = time.time() + wait
+                while not cancel.is_set() and time.time() < deadline:
+                    await asyncio.sleep(min(1.0, max(0.0, deadline - time.time())))
         finally:
             self._direct_cancel.pop(torrent.hash, None)
 

@@ -101,7 +101,7 @@ def test_download_survives_dropped_connections():
         async def go():
             HITS["bytes"] = 0
             r = await start_cdn(port, fail_after=2 * MB)       # every connection dies after 2 MB total
-            dd = DirectDownloader(FakeTorbox(port), connections=2, segment_mb=4)
+            dd = DirectDownloader(FakeTorbox(port), connections=2, segment_mb=4, backoff_cap=0.05)
             ok = await dd.download("cd" * 20, "T", files, asyncio.Event())
             await r.cleanup(); return ok
         # fail_after is global, so the server keeps dropping; retries resume mid-segment.
@@ -202,3 +202,52 @@ def test_daemon_direct_failed_check_tags_failed_and_falls_back():
         q = FakeQ(r"C:\Users\me\Downloads", check_ok=False)
         ok, dd = _run_direct(q, tmp, port)
         assert ok is False and "tb-failed" in q.tags and "tb-downloading" not in q.tags
+
+
+# ---------- shared TorBox connection limit and outage handling ----------
+def test_shared_limit_caps_simultaneous_torbox_connections():
+    port = free_port()
+    active = {"now": 0, "max": 0}
+    async def handler(request):
+        active["now"] += 1; active["max"] = max(active["max"], active["now"])
+        try:
+            data = FILES[request.match_info["name"]]
+            a, b = request.headers["Range"].replace("bytes=", "").split("-"); s, e = int(a), int(b)
+            await asyncio.sleep(0.05)
+            return web.Response(status=206, body=data[s:e + 1])
+        finally:
+            active["now"] -= 1
+    with tempfile.TemporaryDirectory() as tmp:
+        async def go():
+            app = web.Application(); app.router.add_get("/{name:.+}", handler)
+            r = web.AppRunner(app); await r.setup(); await web.TCPSite(r, "127.0.0.1", port).start()
+            limit = asyncio.Semaphore(3)
+            dd = DirectDownloader(FakeTorbox(port), connections=8, segment_mb=1, connection_limit=limit)
+            ok = await dd.download("aa" * 20, "T", [DirectFile(0, "T/a.bin", len(FILES["T/a.bin"]), f"{tmp}/a.bin")],
+                                   asyncio.Event())
+            await r.cleanup(); return ok
+        assert asyncio.run(go()) and active["max"] <= 3
+
+def test_outage_waits_and_retries_instead_of_falling_back():
+    port = free_port()
+    with tempfile.TemporaryDirectory() as tmp:
+        os.makedirs(f"{tmp}/mnt")
+        q = FakeQ(r"C:\Users\me\Downloads")
+        async def go():
+            dd = DirectDownloader(FakeTorbox(port), connections=2, segment_mb=4,
+                                  state_dir=f"{tmp}/state", backoff_cap=0.01)
+            d = AutomationDaemon(None, q, proxy_secret="x" * 24, direct=dd,
+                                 host_downloads_dir=r"C:\Users\me\Downloads", downloads_mount=f"{tmp}/mnt")
+            d.direct_retry_base = 0.5
+            async def done(h, max_seconds=0): return 0.9
+            d._wait_for_check = done
+            server = {}
+            async def start_later():
+                await asyncio.sleep(0.3)                           # TorBox is "down" at first
+                server["r"] = await start_cdn(port)
+            asyncio.create_task(start_later())
+            ok = await d._run_direct(_torrent())
+            await server["r"].cleanup()
+            return ok, dd
+        ok, dd = asyncio.run(go())
+        assert ok is True and "tb-done" in q.tags and "tb-failed" not in q.tags

@@ -52,6 +52,9 @@ async def main():
     if not await qbit.connect():
         logger.warning("failed_to_connect_qbittorrent_initial_startup_monitoring_in_background")
 
+    # One maximum for all connections to TorBox's download servers (direct + web seeds).
+    torbox_limit = asyncio.Semaphore(max(1, settings.max_torbox_connections))
+
     async with TorBoxClient(settings.torbox_api_key) as torbox:
         daemon = AutomationDaemon(
             torbox,
@@ -67,7 +70,8 @@ async def main():
             web_seeds=settings.web_seeds_per_torrent,
             direct=(DirectDownloader(torbox, connections=settings.direct_connections,
                                      segment_mb=settings.proxy_segment_mb,
-                                     state_dir=settings.direct_state_dir)
+                                     state_dir=settings.direct_state_dir,
+                                     connection_limit=torbox_limit)
                     if settings.download_mode == "direct" else None),
             host_downloads_dir=settings.host_downloads_dir,
         )
@@ -79,7 +83,7 @@ async def main():
                 logger.warning("direct_mode_inactive_using_webseed",
                                reason="HOST_DOWNLOADS_DIR is not set or /downloads is not mounted")
 
-        proxy = ProxyServer(settings, daemon)
+        proxy = ProxyServer(settings, daemon, connection_limit=torbox_limit)
 
         daemon_task = asyncio.create_task(daemon.start())
 

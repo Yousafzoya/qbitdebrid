@@ -10,8 +10,9 @@
 #
 # Run it with setup.bat, or:  powershell -ExecutionPolicy Bypass -File setup.ps1
 # -DryRun writes .env only and skips Docker.
+# -Rebuild keeps an existing .env without asking (used by update.ps1).
 
-param([switch]$DryRun)
+param([switch]$DryRun, [switch]$Rebuild)
 
 # "Continue", not "Stop": in Windows PowerShell 5.1, "Stop" turns any stderr output
 # from docker (progress text, Python logs) into a fatal error. Every step below
@@ -82,8 +83,13 @@ $old = $null
 if (Test-Path $envPath) {
     $old = Get-Content $envPath
     $existingSecret = Get-EnvValue $old "PROXY_SECRET"
-    $ans = Read-Default "A .env file already exists. Keep it and only rebuild? (y/n)" "y"
-    if ($ans -match '^[Yy]') { $skipConfig = $true }
+    if ($Rebuild) {
+        $skipConfig = $true
+        Say "[OK] Using your existing settings (.env)." Green
+    } else {
+        $ans = Read-Default "A .env file already exists. Keep it and only rebuild? (y/n)" "y"
+        if ($ans -match '^[Yy]') { $skipConfig = $true }
+    }
 }
 
 if (-not $skipConfig) {
@@ -202,5 +208,5 @@ if ($fMode -eq "opt-out") {
 Say "Magnet links: set 'Stop condition' to 'Metadata received' in the Add Torrent window."
 Say "`nStop:     docker compose down"
 Say "Logs:     docker logs -f qbitdebrid"
-Say "Update:   copy the new files over this folder (your .env stays), run setup.bat, answer y`n"
+Say "Update:   double-click update.bat (keeps your settings)`n"
 Read-Host "Press Enter to close" | Out-Null

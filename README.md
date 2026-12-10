@@ -35,15 +35,17 @@ The `PROXY_SECRET` is the important part. Each TorBox torrent in qBittorrent has
 
 ### Update to a new version
 
-The easiest way keeps `.env` where it is:
+**Windows:** double-click `update.bat` in your qbitdebrid folder. It gets the newest version from GitHub, copies it into the folder, keeps your `.env`, and rebuilds. If you already have the newest version, it tells you so.
 
-1. Download the new zip.
-2. Open the zip and go into the folder inside it.
-3. Select all files (**Ctrl+A**) and copy them (**Ctrl+C**).
-4. Open your existing qbitdebrid folder and paste (**Ctrl+V**). Select **Replace the files in the destination**.
-5. Double-click `setup.bat` and type `y` at "Keep it and only rebuild?".
+**If your folder has no `update.bat` yet** (you installed before it existed): open PowerShell in your qbitdebrid folder (in File Explorer, click the address bar, type `powershell`, press Enter) and run this one time:
 
-The zip does not contain a `.env` file, so your settings stay. If you extract to a new folder instead, copy `.env` from the old folder into the new one before step 5. (`.env` is hidden on some systems: in File Explorer, use **View > Show > Hidden items**.)
+```
+iwr https://raw.githubusercontent.com/Yousafzoya/qbitdebrid/main/update.ps1 -OutFile update.ps1 -UseBasicParsing; powershell -ExecutionPolicy Bypass -File .\update.ps1
+```
+
+After that, `update.bat` is in the folder for next time.
+
+**Linux/macOS:** download the new zip, copy its files over your folder (keep `.env`), and run `./setup.sh`.
 
 ### Change your settings (mode, tags, password)
 

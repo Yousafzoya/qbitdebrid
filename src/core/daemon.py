@@ -1,4 +1,5 @@
 import asyncio
+import time
 from typing import Optional
 
 from qbitdebrid.clients.torbox import TorBoxClient
@@ -20,7 +21,18 @@ class AutomationDaemon:
         poll_interval: int = 3,
         process_tag: str = "qbitdebrid",
         proxy_secret: str = "",
+        exclude_tag: str = "normal",
+        process_mode: str = "opt-in",
     ):
+        if process_mode not in ("opt-in", "opt-out"):
+            raise ValueError("process_mode must be 'opt-in' or 'opt-out'")
+        if not exclude_tag or exclude_tag == process_tag:
+            raise ValueError("exclude_tag is required and must differ from process_tag")
+        self.exclude_tag = exclude_tag
+        self.process_mode = process_mode
+        # opt-out mode only takes torrents added after this moment (small grace for clock skew).
+        self._started_at = time.time() - 5
+        self._waiting_for_metadata: set[str] = set()
         if not process_tag:
             raise ValueError("process_tag is required")
         if not proxy_secret:
@@ -77,22 +89,52 @@ class AutomationDaemon:
         except Exception as e:
             logger.debug("poll_torrents_error", error=str(e))
 
+    def _tags(self, torrent: TorrentInfo) -> list[str]:
+        return [t.strip() for t in torrent.tags.split(",") if t.strip()]
+
+    def _is_mutated(self, torrent: TorrentInfo) -> bool:
+        return bool(torrent.comment and "qbitdebrid_original_hash:" in torrent.comment)
+
+    def _should_process(self, torrent: TorrentInfo) -> bool:
+        """Decides if a torrent goes through TorBox. Untracked torrents are asked
+        again on every poll, so a tag added later still takes effect."""
+        tags = self._tags(torrent)
+        if self.exclude_tag in tags:
+            return False                      # exclude tag always wins
+        if self._is_mutated(torrent):
+            return True                       # our own replacement torrent
+        if self.process_tag in tags:
+            return True                       # explicit opt-in, any age
+        if self.process_mode != "opt-out":
+            return False
+        # opt-out: only new, unfinished torrents. Never sweep up existing or seeding ones.
+        if torrent.added_on and torrent.added_on < self._started_at:
+            return False
+        if torrent.progress >= 1.0:
+            return False
+        return True
+
     async def _process_new_torrent(self, torrent: TorrentInfo) -> None:
-        # Filter by tag if configured
-        if self.process_tag:
-            # Check if this torrent is missing the required process tag
-            current_tags = [t.strip() for t in torrent.tags.split(",") if t.strip()]
-            if self.process_tag not in current_tags:
-                # Users often add a torrent and then tag it manually.
-                # Do NOT add to _known_torrents yet so we can see the tag update later.
-                logger.debug("ignoring_torrent_due_to_missing_tag", name=torrent.name, required_tag=self.process_tag)
-                return
+        if not self._should_process(torrent):
+            # Not tracked: the next poll asks again (for example after a tag change).
+            logger.debug("ignoring_torrent", name=torrent.name, mode=self.process_mode)
+            return
+
+        # PATCH: a magnet link has no .torrent data until qBittorrent fetches its
+        # metadata, and a stopped magnet never fetches it. Wait for the metadata,
+        # then stop. Tip: add magnets with stop condition "Metadata received".
+        if not self._is_mutated(torrent) and not torrent.has_metadata:
+            if torrent.hash not in self._waiting_for_metadata:
+                self._waiting_for_metadata.add(torrent.hash)
+                logger.info("waiting_for_magnet_metadata", name=torrent.name)
+            return
+        self._waiting_for_metadata.discard(torrent.hash)
 
         logger.debug("processing_new_torrent", name=torrent.name)
 
         try:
             # Check if this is an already mutated torrent by looking for our signature in the comment
-            is_mutated = torrent.comment and "qbitdebrid_original_hash:" in torrent.comment
+            is_mutated = self._is_mutated(torrent)
             
             if is_mutated:
                 original_hash = None
@@ -162,6 +204,19 @@ class AutomationDaemon:
             if not torrent_data:
                 logger.error("failed_to_export_torrent_for_torbox", name=torrent.name)
                 return
+
+            # Opt-out mode never sends private-tracker torrents to TorBox unless the
+            # user tagged them explicitly. Debrid use breaks most private trackers' rules.
+            if self.process_mode == "opt-out" and self.process_tag not in self._tags(torrent):
+                try:
+                    is_private = int(bencode.decode(torrent_data)[b"info"].get(b"private", 0)) == 1
+                except Exception:
+                    is_private = False
+                if is_private:
+                    logger.info("skipping_private_torrent", name=torrent.name)
+                    if not was_paused:
+                        await self.qbit_controller.start_torrent(torrent.hash)
+                    return
                 
             # 2. Add to TorBox dashboard by uploading the raw .torrent
             success = await self.torbox_client.create_torrent(torrent.info_hash, torrent_data)

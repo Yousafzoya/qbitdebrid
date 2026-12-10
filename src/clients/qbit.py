@@ -64,7 +64,10 @@ class QBitController:
                     total_size=int(t.get("total_size", 0)),
                     tags=t.get("tags", ""),
                     comment=t.get("comment", ""),
-                    save_path=t.get("save_path", "")
+                    save_path=t.get("save_path", ""),
+                    added_on=int(t.get("added_on", 0) or 0),
+                    has_metadata=bool(t.get("has_metadata",
+                        state != TorrentState.METADL and int(t.get("total_size", 0) or 0) > 0)),
                 )
                 torrents.append(torrent_info)
 
@@ -225,6 +228,15 @@ class QBitController:
         except Exception as e:
             logger.error("qbit_stop_failed", torrent_hash=torrent_hash, error=str(e))
         return was_stopped
+
+    async def start_torrent(self, torrent_hash: str) -> None:
+        try:
+            if hasattr(self.client, "torrents_start"):
+                self.client.torrents_start(torrent_hashes=torrent_hash)
+            else:
+                self.client.torrents_resume(torrent_hashes=torrent_hash)
+        except Exception as e:
+            logger.error("qbit_start_failed", torrent_hash=torrent_hash, error=str(e))
 
     async def export_torrent(self, torrent_hash: str) -> Optional[bytes]:
         try:

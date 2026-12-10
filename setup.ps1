@@ -78,6 +78,7 @@ if (-not $DryRun) {
 # 2. Existing .env?
 $envPath = Join-Path $PSScriptRoot ".env"
 $existingSecret = $null
+$old = $null
 if (Test-Path $envPath) {
     $old = Get-Content $envPath
     $existingSecret = Get-EnvValue $old "PROXY_SECRET"
@@ -86,15 +87,48 @@ if (Test-Path $envPath) {
 }
 
 if (-not $skipConfig) {
+    # Values from an existing .env become the defaults, so a re-run only changes what you type.
+    $oldKey  = if ($old) { Get-EnvValue $old "TORBOX_API_KEY" } else { $null }
+    $oldPass = if ($old) { Get-EnvValue $old "QBIT_PASSWORD" } else { $null }
+    $defPort = if ($old -and (Get-EnvValue $old "QBIT_PORT")) { Get-EnvValue $old "QBIT_PORT" } else { "8080" }
+    $defUser = if ($old -and (Get-EnvValue $old "QBIT_USERNAME")) { Get-EnvValue $old "QBIT_USERNAME" } else { "admin" }
+    $defMode = if ($old -and (Get-EnvValue $old "PROCESS_MODE")) { Get-EnvValue $old "PROCESS_MODE" } else { "opt-in" }
+    $defIn   = if ($old -and (Get-EnvValue $old "TORRENT_PROCESS_TAG")) { Get-EnvValue $old "TORRENT_PROCESS_TAG" } else { "qbitdebrid" }
+    $defOut  = if ($old -and (Get-EnvValue $old "TORRENT_EXCLUDE_TAG")) { Get-EnvValue $old "TORRENT_EXCLUDE_TAG" } else { "normal" }
+
     Say "`nYou find your TorBox API key at https://torbox.app/settings (API section)." Gray
     $apiKey = ""
-    while ([string]::IsNullOrWhiteSpace($apiKey)) { $apiKey = (Read-Secret "TorBox API key (hidden)").Trim() }
+    while ([string]::IsNullOrWhiteSpace($apiKey)) {
+        if ($oldKey) {
+            $apiKey = (Read-Secret "TorBox API key (hidden, Enter = keep current)").Trim()
+            if (-not $apiKey) { $apiKey = $oldKey }
+        } else { $apiKey = (Read-Secret "TorBox API key (hidden)").Trim() }
+    }
 
     Say "`nqBittorrent: turn on Tools > Options > Web UI first. Use a username and password." Gray
-    $qbitPort = Read-Default "qBittorrent WebUI port" "8080"
+    $qbitPort = Read-Default "qBittorrent WebUI port" $defPort
     if ($qbitPort -notmatch '^\d+$') { Fail "The port must be a number." }
-    $qbitUser = Read-Default "qBittorrent WebUI username" "admin"
-    $qbitPass = Read-Secret "qBittorrent WebUI password (hidden)"
+    $qbitUser = Read-Default "qBittorrent WebUI username" $defUser
+    if ($oldPass) {
+        $qbitPass = Read-Secret "qBittorrent WebUI password (hidden, Enter = keep current)"
+        if (-not $qbitPass) { $qbitPass = $oldPass }
+    } else { $qbitPass = Read-Secret "qBittorrent WebUI password (hidden)" }
+
+    Say "`nHow should torrents get to TorBox?" Gray
+    Say "  opt-in : only torrents with the TorBox tag go through TorBox." Gray
+    Say "  opt-out: every NEW torrent goes through TorBox, unless it has the normal tag." Gray
+    Say "           (Older, complete, and private-tracker torrents are skipped unless you tag them.)" Gray
+    $mode = ""
+    while ($mode -notin @("opt-in", "opt-out")) {
+        $mode = (Read-Default "Mode (opt-in / opt-out)" $defMode).ToLower()
+        if ($mode -eq "in") { $mode = "opt-in" } elseif ($mode -eq "out") { $mode = "opt-out" }
+    }
+    $tagIn  = Read-Default "Tag that SENDS a torrent through TorBox" $defIn
+    $tagOut = Read-Default "Tag that KEEPS a torrent off TorBox" $defOut
+    foreach ($t in @($tagIn, $tagOut)) {
+        if ($t -notmatch '^[A-Za-z0-9._-]+$') { Fail "Tags can contain only letters, digits, '.', '_' and '-'. '$t' is not valid." }
+    }
+    if ($tagIn -eq $tagOut) { Fail "The two tags must be different." }
 
     $secret = if ($existingSecret -and $existingSecret.Length -ge 24) { $existingSecret } else { New-ProxySecret }
     if ($existingSecret -and $secret -eq $existingSecret) { Say "[OK] Kept your existing PROXY_SECRET (existing torrents keep working)." Green }
@@ -107,6 +141,9 @@ if (-not $skipConfig) {
     Set-EnvValue $lines "QBIT_USERNAME" $qbitUser
     Set-EnvValue $lines "QBIT_PASSWORD" $qbitPass
     Set-EnvValue $lines "PROXY_SECRET" $secret
+    Set-EnvValue $lines "PROCESS_MODE" $mode
+    Set-EnvValue $lines "TORRENT_PROCESS_TAG" $tagIn
+    Set-EnvValue $lines "TORRENT_EXCLUDE_TAG" $tagOut
 
     # UTF-8 without BOM: a BOM would corrupt the first key name.
     [IO.File]::WriteAllText($envPath, (($lines -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
@@ -144,11 +181,21 @@ if ($logs -match "qbit_connected") {
     Say "    - qBitdebrid keeps trying in the background." Yellow
 }
 
-Say "`n=== How to use it ===" Cyan
-Say "1. In qBittorrent, add a torrent."
-Say "2. Give it the tag:  qbitdebrid"
-Say "3. qBitdebrid stops it, sends it to TorBox, and swaps it for a TorBox download."
-Say "   Torrents without the tag are never touched."
+$final  = Get-Content $envPath
+$fMode  = Get-EnvValue $final "PROCESS_MODE";        if (-not $fMode) { $fMode = "opt-in" }
+$fIn    = Get-EnvValue $final "TORRENT_PROCESS_TAG"; if (-not $fIn)   { $fIn = "qbitdebrid" }
+$fOut   = Get-EnvValue $final "TORRENT_EXCLUDE_TAG"; if (-not $fOut)  { $fOut = "normal" }
+Say "`n=== How to use it (mode: $fMode) ===" Cyan
+if ($fMode -eq "opt-out") {
+    Say "Every NEW torrent goes through TorBox automatically."
+    Say "To keep a torrent off TorBox, give it the tag '$fOut' in the Add Torrent window."
+    Say "Older torrents: give them the tag '$fIn' to send them through TorBox."
+    Say "Complete and private-tracker torrents are skipped unless you tag them '$fIn'."
+} else {
+    Say "Only torrents with the tag '$fIn' go through TorBox."
+    Say "Torrents without the tag are never touched."
+}
+Say "Magnet links: set 'Stop condition' to 'Metadata received' in the Add Torrent window."
 Say "`nStop:     docker compose down"
 Say "Logs:     docker logs -f qbitdebrid"
 Say "Update:   download the new release, copy your .env into it, run setup.bat again`n"

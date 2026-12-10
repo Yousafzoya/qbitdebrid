@@ -36,6 +36,10 @@ class TorrentInfo:
     tags: str = ""
     comment: str = ""
     save_path: str = ""
+    # Unix time when the torrent was added to qBittorrent (0 if unknown).
+    added_on: int = 0
+    # False while a magnet link is still fetching its metadata.
+    has_metadata: bool = True
 
 
 @dataclass

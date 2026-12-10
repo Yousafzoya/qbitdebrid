@@ -162,3 +162,89 @@ def test_secrets_redacted_from_third_party_logs():
     logging.getLogger("httpx").debug("HTTP Request: GET https://api.torbox.app/v1/api/torrents/requestdl?token=%s", "tbkey_SECRET_123456")
     out = buf.getvalue()
     assert "tbkey_SECRET_123456" not in out and "REDACTED" in out
+
+
+# ---------- opt-out mode, exclude tag, magnets, private torrents ----------
+import time as _time
+
+def _daemon(q, mode="opt-out", **kw):
+    return AutomationDaemon(FakeTB(q.log), q, process_tag="qbitdebrid", exclude_tag="notorbox",
+                            process_mode=mode, proxy_secret="x" * 24, **kw)
+
+def _run(d, t):
+    async def go():
+        await d._process_new_torrent(t)
+        for _ in range(20):
+            await asyncio.sleep(0)
+    asyncio.run(go())
+
+def _fresh(q, **kw):
+    q.t.tags = kw.get("tags", "")
+    q.t.added_on = kw.get("added_on", int(_time.time()))
+    q.t.progress = kw.get("progress", 0.0)
+    q.t.has_metadata = kw.get("has_metadata", True)
+    return q.t
+
+def test_optout_new_untagged_torrent_is_processed():
+    q = FakeQbit(); d = _daemon(q); _run(d, _fresh(q))
+    assert "stop" in q.log and "torbox_upload" in q.log
+
+def test_optout_exclude_tag_skips():
+    q = FakeQbit(); d = _daemon(q); _run(d, _fresh(q, tags="notorbox"))
+    assert q.log == [] and H not in q._tracked_hashes
+
+def test_exclude_tag_wins_over_process_tag_in_both_modes():
+    for mode in ("opt-in", "opt-out"):
+        q = FakeQbit(); d = _daemon(q, mode); _run(d, _fresh(q, tags="qbitdebrid, notorbox"))
+        assert q.log == [], mode
+
+def test_optout_ignores_torrents_older_than_startup():
+    q = FakeQbit(); d = _daemon(q); _run(d, _fresh(q, added_on=int(_time.time()) - 3600))
+    assert q.log == []
+
+def test_optout_old_torrent_still_works_with_explicit_tag():
+    q = FakeQbit(); d = _daemon(q); _run(d, _fresh(q, tags="qbitdebrid", added_on=1))
+    assert "torbox_upload" in q.log
+
+def test_optout_ignores_complete_torrents():
+    q = FakeQbit(); d = _daemon(q); _run(d, _fresh(q, progress=1.0))
+    assert q.log == []
+
+def test_optin_untagged_new_torrent_ignored():
+    q = FakeQbit(); d = _daemon(q, "opt-in"); _run(d, _fresh(q))
+    assert q.log == []
+
+def test_exclude_tag_removed_later_is_picked_up():
+    q = FakeQbit(); d = _daemon(q)
+    _run(d, _fresh(q, tags="notorbox")); assert q.log == []
+    q.t.tags = ""; _run(d, q.t); assert "torbox_upload" in q.log
+
+def test_magnet_waits_for_metadata_instead_of_stopping():
+    q = FakeQbit(); d = _daemon(q, "opt-in")
+    _run(d, _fresh(q, tags="qbitdebrid", has_metadata=False))
+    assert q.log == [] and H not in q._tracked_hashes, "must not stop a magnet before metadata"
+    q.t.has_metadata = True; _run(d, q.t)
+    assert q.log.index("stop") < q.log.index("export") < q.log.index("torbox_upload")
+
+PRIVATE = bencode.encode({b"announce": b"https://private.example/announce",
+    b"info": {b"name": b"Game", b"piece length": 16384, b"pieces": b"\x00" * 20, b"length": 5, b"private": 1}})
+
+class PrivQbit(FakeQbit):
+    async def export_torrent(self, h): self.log.append("export"); return PRIVATE
+    async def start_torrent(self, h): self.log.append("start")
+
+def test_optout_skips_private_torrent_and_restarts_it():
+    q = PrivQbit(); d = _daemon(q); _run(d, _fresh(q))
+    assert "torbox_upload" not in q.log and q.log[-1] == "start"
+
+def test_private_torrent_with_explicit_tag_is_processed():
+    q = PrivQbit(); d = _daemon(q); _run(d, _fresh(q, tags="qbitdebrid"))
+    assert "torbox_upload" in q.log
+
+def test_config_mode_and_tags():
+    with pytest.raises(Exception):
+        Settings(torbox_api_key="x", proxy_secret="a" * 30, process_mode="all", _env_file=None)
+    with pytest.raises(Exception):
+        Settings(torbox_api_key="x", proxy_secret="a" * 30, torrent_exclude_tag="qbitdebrid", _env_file=None)
+    s = Settings(torbox_api_key="x", proxy_secret="a" * 30, _env_file=None)
+    assert (s.process_mode, s.torrent_exclude_tag) == ("opt-in", "normal")

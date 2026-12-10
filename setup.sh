@@ -31,21 +31,46 @@ if [[ $DRY -eq 0 ]]; then
   say "[OK] Docker is running."
 fi
 
+getv() { [[ -f .env ]] && grep -E "^$1=" .env | head -1 | cut -d= -f2- | sed "s/^'//; s/'$//" || true; }
 existing_secret=""; skip=0
 if [[ -f .env ]]; then
-  existing_secret=$(grep -E '^PROXY_SECRET=' .env | head -1 | cut -d= -f2- | tr -d "'\"" || true)
+  existing_secret=$(getv PROXY_SECRET)
   read -rp "A .env file already exists. Keep it and only rebuild? (y/n) [y] " a
   [[ "${a:-y}" =~ ^[Yy] ]] && skip=1
 fi
 
 if [[ $skip -eq 0 ]]; then
   say "\nYou find your TorBox API key at https://torbox.app/settings (API section)."
-  key=""; while [[ -z "$key" ]]; do read -rsp "TorBox API key (hidden): " key; echo; done
+  old_key=$(getv TORBOX_API_KEY); old_pass=$(getv QBIT_PASSWORD)
+  def_port=$(getv QBIT_PORT); def_port=${def_port:-8080}
+  def_user=$(getv QBIT_USERNAME); def_user=${def_user:-admin}
+  def_mode=$(getv PROCESS_MODE); def_mode=${def_mode:-opt-in}
+  def_in=$(getv TORRENT_PROCESS_TAG); def_in=${def_in:-qbitdebrid}
+  def_out=$(getv TORRENT_EXCLUDE_TAG); def_out=${def_out:-normal}
+  key=""
+  while [[ -z "$key" ]]; do
+    if [[ -n "$old_key" ]]; then read -rsp "TorBox API key (hidden, Enter = keep current): " key; echo; key=${key:-$old_key}
+    else read -rsp "TorBox API key (hidden): " key; echo; fi
+  done
   say "\nqBittorrent: turn on Tools > Options > Web UI first. Use a username and password."
-  read -rp "qBittorrent WebUI port [8080]: " port; port=${port:-8080}
+  read -rp "qBittorrent WebUI port [$def_port]: " port; port=${port:-$def_port}
   [[ "$port" =~ ^[0-9]+$ ]] || fail "The port must be a number."
-  read -rp "qBittorrent WebUI username [admin]: " user; user=${user:-admin}
-  read -rsp "qBittorrent WebUI password (hidden): " pass; echo
+  read -rp "qBittorrent WebUI username [$def_user]: " user; user=${user:-$def_user}
+  if [[ -n "$old_pass" ]]; then read -rsp "qBittorrent WebUI password (hidden, Enter = keep current): " pass; echo; pass=${pass:-$old_pass}
+  else read -rsp "qBittorrent WebUI password (hidden): " pass; echo; fi
+  say "\nHow should torrents get to TorBox?
+  opt-in : only torrents with the TorBox tag go through TorBox.
+  opt-out: every NEW torrent goes through TorBox, unless it has the normal tag.
+           (Older, complete, and private-tracker torrents are skipped unless you tag them.)"
+  mode=""
+  while [[ "$mode" != "opt-in" && "$mode" != "opt-out" ]]; do
+    read -rp "Mode (opt-in / opt-out) [$def_mode]: " mode; mode=$(echo "${mode:-$def_mode}" | tr 'A-Z' 'a-z')
+    [[ "$mode" == "in" ]] && mode=opt-in; [[ "$mode" == "out" ]] && mode=opt-out
+  done
+  read -rp "Tag that SENDS a torrent through TorBox [$def_in]: " tag_in; tag_in=${tag_in:-$def_in}
+  read -rp "Tag that KEEPS a torrent off TorBox [$def_out]: " tag_out; tag_out=${tag_out:-$def_out}
+  for t in "$tag_in" "$tag_out"; do [[ "$t" =~ ^[A-Za-z0-9._-]+$ ]] || fail "Tags can contain only letters, digits, '.', '_' and '-'. '$t' is not valid."; done
+  [[ "$tag_in" != "$tag_out" ]] || fail "The two tags must be different."
   for v in "$key" "$user" "$pass"; do
     [[ "$v" == *"'"* ]] && fail "Values cannot contain a single quote ('). Change that password in qBittorrent, then run setup again."
   done
@@ -60,6 +85,9 @@ if [[ $skip -eq 0 ]]; then
   setv .env.new QBIT_USERNAME "$user"
   setv .env.new QBIT_PASSWORD "$pass"
   setv .env.new PROXY_SECRET "$secret"
+  setv .env.new PROCESS_MODE "$mode"
+  setv .env.new TORRENT_PROCESS_TAG "$tag_in"
+  setv .env.new TORRENT_EXCLUDE_TAG "$tag_out"
   mv .env.new .env && chmod 600 .env
   say "[OK] Wrote .env"
 fi
@@ -79,11 +107,16 @@ sleep 3
 if docker logs qbitdebrid 2>&1 | grep -q qbit_connected; then say "[OK] qBitdebrid logged in to qBittorrent."
 else say "[!] qBitdebrid could not log in to qBittorrent yet. Check that Web UI is on and the login is correct, then run setup again."; fi
 
-say "\n=== How to use it ===
-1. In qBittorrent, add a torrent.
-2. Give it the tag:  qbitdebrid
-3. qBitdebrid stops it, sends it to TorBox, and swaps it for a TorBox download.
-   Torrents without the tag are never touched.
+f_mode=$(getv PROCESS_MODE); f_in=$(getv TORRENT_PROCESS_TAG); f_out=$(getv TORRENT_EXCLUDE_TAG)
+say "\n=== How to use it (mode: ${f_mode:-opt-in}) ==="
+if [[ "$f_mode" == "opt-out" ]]; then
+  say "Every NEW torrent goes through TorBox automatically.
+To keep a torrent off TorBox, give it the tag '$f_out' in the Add Torrent window.
+Older, complete, and private-tracker torrents: tag them '$f_in' to send them through TorBox."
+else
+  say "Only torrents with the tag '$f_in' go through TorBox. Torrents without the tag are never touched."
+fi
+say "Magnet links: set 'Stop condition' to 'Metadata received' in the Add Torrent window.
 
 Stop:  docker compose down
 Logs:  docker logs -f qbitdebrid\n"

@@ -1,4 +1,6 @@
-from pydantic import field_validator
+from typing import Literal
+
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings
 from functools import lru_cache
 
@@ -24,8 +26,14 @@ class Settings(BaseSettings):
     proxy_max_connections: int = 16
     proxy_chunk_size: int = 4194304
     proxy_prefetch_buffer_mb: int = 512
-    # Only torrents with this tag are touched. An empty tag is refused at startup.
+    # opt-in:  only torrents with TORRENT_PROCESS_TAG go through TorBox.
+    # opt-out: new, incomplete, public torrents go through TorBox unless they have
+    #          TORRENT_EXCLUDE_TAG. Older torrents still need TORRENT_PROCESS_TAG.
+    process_mode: Literal["opt-in", "opt-out"] = "opt-in"
+    # Only torrents with this tag are touched in opt-in mode. An empty tag is refused at startup.
     torrent_process_tag: str = "qbitdebrid"
+    # Torrents with this tag are never touched, in either mode.
+    torrent_exclude_tag: str = "normal"
 
     @field_validator("proxy_secret")
     @classmethod
@@ -35,6 +43,19 @@ class Settings(BaseSettings):
         if not all(c.isalnum() or c in "-_" for c in v):
             raise ValueError("PROXY_SECRET may contain only letters, digits, '-' and '_'")
         return v
+
+    @field_validator("torrent_exclude_tag")
+    @classmethod
+    def _exclude_tag_required(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("TORRENT_EXCLUDE_TAG must not be empty")
+        return v.strip()
+
+    @model_validator(mode="after")
+    def _tags_differ(self):
+        if self.torrent_process_tag == self.torrent_exclude_tag:
+            raise ValueError("TORRENT_PROCESS_TAG and TORRENT_EXCLUDE_TAG must be different")
+        return self
 
     @field_validator("torrent_process_tag")
     @classmethod

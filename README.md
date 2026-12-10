@@ -19,6 +19,23 @@ You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Wind
 4. Answer the questions (TorBox API key, qBittorrent port, username, password). The script makes the `PROXY_SECRET`, writes `.env`, builds the container from this source, and checks that everything connects.
 5. In qBittorrent, add a torrent with the tag `qbitdebrid`. Torrents without the tag are never touched.
 
+### Modes
+
+The setup asks which mode you want. You can change it later: run the setup again and answer `n` to "Keep it and only rebuild?". Press Enter to keep your current API key and password.
+
+| Mode | What goes through TorBox | How to keep a torrent off TorBox |
+|---|---|---|
+| **opt-in** (default) | Only torrents with the send tag (default `qbitdebrid`) | Do nothing |
+| **opt-out** | Every **new**, unfinished, public torrent | Give it the keep tag (default `normal`) in the Add Torrent window |
+
+In both modes:
+- The keep tag always wins over the send tag.
+- The send tag works on any torrent, including torrents that you added before qBitdebrid started.
+- In opt-out mode, qBitdebrid skips torrents that were added before it started, complete torrents, and private-tracker torrents, unless they have the send tag. This keeps it from sweeping up your existing and seeding torrents.
+- In opt-out mode, qBitdebrid checks a new torrent within about 3 seconds, so set the keep tag in the Add Torrent window, not afterwards.
+
+**Magnet links:** a magnet link has no file list until qBittorrent downloads its metadata from the swarm. qBitdebrid waits for the metadata and then stops the torrent. For the shortest swarm contact, set **Stop condition** to **Metadata received** in the Add Torrent window.
+
 The setup scripts were also written by an AI. `setup.sh` was tested in dry-run mode. `setup.ps1` was reviewed but **not run**. Read them before you run them.
 
 ## Problems found and fixed
@@ -60,6 +77,8 @@ The tool sends your API key in a web address when it asks TorBox for a download 
 
 ### Other findings
 
+- **Magnet links stayed stopped forever (bug in this fork's first version).** The first fix for Problem 1 stopped magnet links before qBittorrent had their metadata. A stopped magnet never gets metadata, so the torrent could not be exported.
+  **Fix:** qBitdebrid now waits for the metadata, then stops the torrent.
 - **The tool probably does not work on Windows.** The upstream tool uses one setting (`PROXY_HOST`) for two jobs: the address that it listens on, and the address in the web seed link. The Docker setup sets this value to `0.0.0.0`. Windows usually does not let programs connect to `0.0.0.0`.
   **Fix:** A new setting, `PROXY_PUBLIC_HOST` (default `127.0.0.1`), sets the address in the web seed link.
 - **The Docker Hub image is not verified.** Nobody can confirm that the Docker Hub image (`akhilrana/qbitdebrid`) is the same as the code on GitHub. It also does not contain these fixes.

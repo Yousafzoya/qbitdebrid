@@ -29,12 +29,13 @@ services:
       - ORIGINALS_DIR=/data/originals
       # Ensure logs are formatted as JSON inside Docker for optimal log engine ingestion
       - LOG_FORMAT=json
-    # Cap memory and CPU usage to keep the proxy lightweight
+    # Limits. PATCH: raised from 0.5 CPU / 1 GB. With the default 512 MB prefetch
+    # buffer, 1 GB left almost no room, and the container slowed down at high speeds.
     deploy:
       resources:
         limits:
-          cpus: '0.50'
-          memory: 1G
+          cpus: '2.0'
+          memory: 2G
 
 volumes:
   qbitdebrid-data:

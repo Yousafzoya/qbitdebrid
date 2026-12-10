@@ -83,7 +83,9 @@ class AutomationDaemon:
             new_hashes = self.qbit_controller.get_new_torrents(current_hashes)
 
             if new_hashes:
-                logger.info("new_torrents_detected", count=len(new_hashes))
+                # Debug, not info: skipped torrents stay unhandled on purpose and are
+                # checked again every poll, so this would repeat every few seconds.
+                logger.debug("unhandled_torrents_checked", count=len(new_hashes))
 
                 for new_hash in new_hashes:
                     torrent = next(

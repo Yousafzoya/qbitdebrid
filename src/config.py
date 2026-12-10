@@ -32,6 +32,17 @@ class Settings(BaseSettings):
     # Web seed URLs per TorBox torrent. qBittorrent opens one connection per URL, so
     # requests overlap instead of waiting for each other. 1 = old behavior.
     web_seeds_per_torrent: int = 4
+    # direct:  qbitdebrid downloads the files itself into the download folder (fast),
+    #          then qBittorrent checks them. Needs HOST_DOWNLOADS_DIR mounted.
+    # webseed: qBittorrent downloads from qbitdebrid as web seeds (max 3 connections).
+    download_mode: Literal["direct", "webseed"] = "direct"
+    # The folder on your PC that contains qBittorrent's download folders, exactly as
+    # qBittorrent shows paths (for example C:\Users\me\Downloads). Mounted at /downloads.
+    host_downloads_dir: str = ""
+    # Parallel TorBox connections per torrent in direct mode.
+    direct_connections: int = 4
+    # Resume state for direct downloads (inside the Docker volume).
+    direct_state_dir: str = "data/direct"
     # opt-in:  only torrents with TORRENT_PROCESS_TAG go through TorBox.
     # opt-out: new, incomplete, public torrents go through TorBox unless they have
     #          TORRENT_EXCLUDE_TAG. Older torrents still need TORRENT_PROCESS_TAG.

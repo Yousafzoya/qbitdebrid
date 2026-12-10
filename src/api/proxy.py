@@ -1,7 +1,8 @@
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from contextlib import asynccontextmanager
 import hmac
+import html
 import re
 
 from qbitdebrid.config import Settings
@@ -47,6 +48,24 @@ class ProxyServer:
         @self.app.get("/health")
         async def health_check():
             return {"status": "ok"}
+
+        @self.app.get("/status", response_class=HTMLResponse)
+        async def status_page():
+            """Progress of direct downloads. Port is bound to this PC only."""
+            rows = []
+            direct = getattr(self.daemon, "direct", None)
+            for st in (direct.status.values() if direct else []):
+                pct = 100 * st.done / max(1, st.total)
+                rows.append(
+                    f"<tr><td>{html.escape(st.name)}</td><td>{st.phase}</td><td>{pct:.1f}%</td>"
+                    f"<td>{st.done / 1048576 / 1024:.2f} / {st.total / 1048576 / 1024:.2f} GiB</td>"
+                    f"<td>{st.speed / 1048576:.1f} MiB/s</td><td>{html.escape(st.error)}</td></tr>")
+            body = "".join(rows) or "<tr><td colspan=6>No direct downloads yet.</td></tr>"
+            return ("<html><head><meta http-equiv='refresh' content='2'><title>qbitdebrid</title>"
+                    "<style>body{font-family:sans-serif;background:#1e1e1e;color:#ddd}td,th{padding:6px 12px;"
+                    "border-bottom:1px solid #444;text-align:left}</style></head><body><h2>qbitdebrid direct downloads</h2>"
+                    "<table><tr><th>Torrent</th><th>Phase</th><th>Progress</th><th>Size</th><th>Speed</th><th>Error</th></tr>"
+                    f"{body}</table></body></html>")
 
         async def stream_file(
             secret: str,

@@ -101,6 +101,8 @@ if (-not $skipConfig) {
     $defMode = if ($old -and (Get-EnvValue $old "PROCESS_MODE")) { Get-EnvValue $old "PROCESS_MODE" } else { "opt-in" }
     $defIn   = if ($old -and (Get-EnvValue $old "TORRENT_PROCESS_TAG")) { Get-EnvValue $old "TORRENT_PROCESS_TAG" } else { "qbitdebrid" }
     $defOut  = if ($old -and (Get-EnvValue $old "TORRENT_EXCLUDE_TAG")) { Get-EnvValue $old "TORRENT_EXCLUDE_TAG" } else { "normal" }
+    $defDl   = if ($old -and (Get-EnvValue $old "DOWNLOAD_MODE")) { Get-EnvValue $old "DOWNLOAD_MODE" } else { "direct" }
+    $defDir  = if ($old -and (Get-EnvValue $old "HOST_DOWNLOADS_DIR")) { Get-EnvValue $old "HOST_DOWNLOADS_DIR" } else { Join-Path $HOME "Downloads" }
 
     Say "`nYou find your TorBox API key at https://torbox.app/settings (API section)." Gray
     $apiKey = ""
@@ -136,6 +138,21 @@ if (-not $skipConfig) {
     }
     if ($tagIn -eq $tagOut) { Fail "The two tags must be different." }
 
+    Say "`nHow should files come from TorBox?" Gray
+    Say "  direct : qbitdebrid downloads the files itself into your download folder (fastest)." Gray
+    Say "  webseed: qBittorrent downloads them from qbitdebrid (slower, max 3 connections)." Gray
+    $dlMode = ""
+    while ($dlMode -notin @("direct", "webseed")) { $dlMode = (Read-Default "Download mode (direct / webseed)" $defDl).ToLower() }
+    $dlDir = ""
+    if ($dlMode -eq "direct") {
+        Say "`nDirect mode needs the folder that CONTAINS qBittorrent's download folders." Gray
+        Say "Docker gets read/write access to this folder." Gray
+        while (-not $dlDir) {
+            $dlDir = (Read-Default "Download folder" $defDir).TrimEnd('\')
+            if (-not (Test-Path -LiteralPath $dlDir -PathType Container)) { Say "That folder does not exist." Yellow; $dlDir = "" }
+        }
+    }
+
     $secret = if ($existingSecret -and $existingSecret.Length -ge 24) { $existingSecret } else { New-ProxySecret }
     if ($existingSecret -and $secret -eq $existingSecret) { Say "[OK] Kept your existing PROXY_SECRET (existing torrents keep working)." Green }
 
@@ -150,6 +167,8 @@ if (-not $skipConfig) {
     Set-EnvValue $lines "PROCESS_MODE" $mode
     Set-EnvValue $lines "TORRENT_PROCESS_TAG" $tagIn
     Set-EnvValue $lines "TORRENT_EXCLUDE_TAG" $tagOut
+    Set-EnvValue $lines "DOWNLOAD_MODE" $dlMode
+    Set-EnvValue $lines "HOST_DOWNLOADS_DIR" $dlDir
 
     # UTF-8 without BOM: a BOM would corrupt the first key name.
     [IO.File]::WriteAllText($envPath, (($lines -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
@@ -206,6 +225,7 @@ if ($fMode -eq "opt-out") {
     Say "To change a TorBox torrent back to normal, add the tag '$fOut' to it."
 }
 Say "Magnet links: set 'Stop condition' to 'Metadata received' in the Add Torrent window."
+Say "Direct downloads: progress at http://127.0.0.1:8593/status (tags: tb-downloading, tb-done)."
 Say "`nStop:     docker compose down"
 Say "Logs:     docker logs -f qbitdebrid"
 Say "Update:   double-click update.bat (keeps your settings)`n"

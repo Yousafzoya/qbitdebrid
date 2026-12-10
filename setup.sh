@@ -71,6 +71,23 @@ if [[ $skip -eq 0 ]]; then
   read -rp "Tag that KEEPS a torrent off TorBox [$def_out]: " tag_out; tag_out=${tag_out:-$def_out}
   for t in "$tag_in" "$tag_out"; do [[ "$t" =~ ^[A-Za-z0-9._-]+$ ]] || fail "Tags can contain only letters, digits, '.', '_' and '-'. '$t' is not valid."; done
   [[ "$tag_in" != "$tag_out" ]] || fail "The two tags must be different."
+  def_dl=$(getv DOWNLOAD_MODE); def_dl=${def_dl:-direct}
+  def_dir=$(getv HOST_DOWNLOADS_DIR); def_dir=${def_dir:-$HOME/Downloads}
+  say "\nHow should files come from TorBox?
+  direct : qbitdebrid downloads the files itself into your download folder (fastest).
+  webseed: qBittorrent downloads them from qbitdebrid (slower, max 3 connections)."
+  dl_mode=""
+  while [[ "$dl_mode" != "direct" && "$dl_mode" != "webseed" ]]; do
+    read -rp "Download mode (direct / webseed) [$def_dl]: " dl_mode; dl_mode=$(echo "${dl_mode:-$def_dl}" | tr 'A-Z' 'a-z')
+  done
+  dl_dir=""
+  if [[ "$dl_mode" == "direct" ]]; then
+    say "Direct mode needs the folder that CONTAINS qBittorrent's download folders. Docker gets read/write access to it."
+    while [[ -z "$dl_dir" ]]; do
+      read -rp "Download folder [$def_dir]: " dl_dir; dl_dir=${dl_dir:-$def_dir}; dl_dir=${dl_dir%/}
+      [[ -d "$dl_dir" ]] || { say "That folder does not exist."; dl_dir=""; }
+    done
+  fi
   for v in "$key" "$user" "$pass"; do
     [[ "$v" == *"'"* ]] && fail "Values cannot contain a single quote ('). Change that password in qBittorrent, then run setup again."
   done
@@ -88,6 +105,8 @@ if [[ $skip -eq 0 ]]; then
   setv .env.new PROCESS_MODE "$mode"
   setv .env.new TORRENT_PROCESS_TAG "$tag_in"
   setv .env.new TORRENT_EXCLUDE_TAG "$tag_out"
+  setv .env.new DOWNLOAD_MODE "$dl_mode"
+  setv .env.new HOST_DOWNLOADS_DIR "$dl_dir"
   mv .env.new .env && chmod 600 .env
   say "[OK] Wrote .env"
 fi

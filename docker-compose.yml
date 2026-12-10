@@ -18,6 +18,10 @@ services:
     volumes:
       # Named volume: survives rebuilds and new download folders.
       - qbitdebrid-data:/data
+      # Direct-download mode writes the files here. HOST_DOWNLOADS_DIR is the folder on
+      # your PC that contains qBittorrent's download folders (set by the setup script).
+      # If it is not set, an empty placeholder folder is mounted and web-seed mode is used.
+      - "${HOST_DOWNLOADS_DIR:-./downloads-folder-not-set}:/downloads"
     env_file:
       - .env
     environment:
@@ -27,6 +31,7 @@ services:
       - PROXY_PUBLIC_HOST=127.0.0.1
       # Copies of original .torrent files, so the keep tag can change a torrent back.
       - ORIGINALS_DIR=/data/originals
+      - DIRECT_STATE_DIR=/data/direct
       # Ensure logs are formatted as JSON inside Docker for optimal log engine ingestion
       - LOG_FORMAT=json
     # Limits. PATCH: raised from 0.5 CPU / 1 GB. With the default 512 MB prefetch

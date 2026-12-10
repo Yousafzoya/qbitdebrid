@@ -49,7 +49,7 @@ COPY --chown=qbitdebrid:qbitdebrid src/ /app/qbitdebrid
 
 # Switch to the non-root security context
 # Folder for copies of original .torrent files (mounted as a named volume).
-RUN mkdir -p /data/originals && chown -R qbitdebrid:qbitdebrid /data
+RUN mkdir -p /data/originals /data/direct /downloads && chown -R qbitdebrid:qbitdebrid /data
 
 USER qbitdebrid
 

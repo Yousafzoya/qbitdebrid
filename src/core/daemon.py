@@ -9,6 +9,7 @@ from qbitdebrid.clients.qbit import QBitController
 from qbitdebrid.models import TorrentInfo
 from qbitdebrid.logging import get_logger
 import qbitdebrid.utils.bencode as bencode
+from qbitdebrid.services.direct import DirectDownloader, DirectFile, map_host_path
 
 logger = get_logger(__name__)
 
@@ -27,7 +28,15 @@ class AutomationDaemon:
         process_mode: str = "opt-in",
         originals_dir: Optional[str] = None,
         web_seeds: int = 4,
+        direct: Optional[DirectDownloader] = None,
+        host_downloads_dir: str = "",
+        downloads_mount: str = "/downloads",
     ):
+        # Direct-download mode (None = web-seed mode only).
+        self.direct = direct
+        self.host_downloads_dir = host_downloads_dir
+        self.downloads_mount = downloads_mount
+        self._direct_cancel: dict[str, asyncio.Event] = {}
         self.web_seeds = max(1, min(32, int(web_seeds)))
         # Copies of original .torrent files, used to change a torrent back to normal.
         self.originals_dir = originals_dir
@@ -96,6 +105,13 @@ class AutomationDaemon:
                     if torrent:
                         await self._process_new_torrent(torrent)
 
+            # The keep tag cancels a running direct download.
+            for t in current_torrents:
+                ev = self._direct_cancel.get(t.hash)
+                if ev and not ev.is_set() and self.exclude_tag in self._tags(t):
+                    logger.info("direct_download_cancel_requested", name=t.name)
+                    ev.set()
+
             # PATCH: the keep tag on a TorBox torrent changes it back to a normal torrent.
             for t in current_torrents:
                 if (t.hash not in self._reverting and self._is_mutated(t)
@@ -137,6 +153,20 @@ class AutomationDaemon:
         return True
 
     async def _process_new_torrent(self, torrent: TorrentInfo) -> None:
+        tags = self._tags(torrent)
+        if "tb-done" in tags and not self._is_mutated(torrent):
+            self.qbit_controller.track_torrent(torrent.hash)      # finished by direct mode
+            return
+        if "tb-downloading" in tags and not self._is_mutated(torrent):
+            # A direct download that was running when qbitdebrid stopped.
+            self.qbit_controller.track_torrent(torrent.hash)
+            if self.exclude_tag in tags or self.direct is None:
+                await self._direct_back_to_normal(torrent)
+            else:
+                logger.info("direct_download_resuming", name=torrent.name)
+                asyncio.create_task(self._wait_and_mutate_task(torrent, False))
+            return
+
         if not self._should_process(torrent):
             # Not tracked: the next poll asks again (for example after a tag change).
             logger.debug("ignoring_torrent", name=torrent.name, mode=self.process_mode)
@@ -222,6 +252,103 @@ class AutomationDaemon:
         # Always add to known torrents so the daemon doesn't poll it again immediately
         self._known_torrents[torrent.hash] = torrent
         self.qbit_controller.track_torrent(torrent.hash)
+
+    # ---------- direct-download mode ----------
+
+    async def _wait_for_check(self, torrent_hash: str, max_seconds: int = 4 * 3600) -> float:
+        """Waits until qBittorrent finished checking the files; returns progress (0-1)."""
+        await asyncio.sleep(2)
+        waited = 0
+        while waited < max_seconds:
+            p = await self.qbit_controller.get_paths(torrent_hash)
+            if p is None:
+                return 0.0
+            if "check" not in p["state"].lower() and "queued" not in p["state"].lower() and p["state"] != "metaDL":
+                return p["progress"]
+            await asyncio.sleep(3)
+            waited += 3
+        return 0.0
+
+    async def _direct_back_to_normal(self, torrent: TorrentInfo) -> None:
+        """Ends a direct download and lets qBittorrent continue it as a normal torrent."""
+        await self.qbit_controller.remove_tags(torrent.hash, "tb-downloading")
+        await self.qbit_controller.recheck(torrent.hash)
+        await self._wait_for_check(torrent.hash)
+        await self.qbit_controller.start_torrent(torrent.hash)
+        if self.direct is not None:
+            self.direct.clear_state(torrent.info_hash or torrent.hash)
+        logger.info("direct_download_cancelled_back_to_normal", name=torrent.name)
+
+    async def _run_direct(self, torrent: TorrentInfo) -> bool:
+        """Returns True if the torrent was handled (finished or cancelled), False to fall back."""
+        paths = await self.qbit_controller.get_paths(torrent.hash)
+        if not paths:
+            return False
+        use_temp = bool(paths["download_path"]) and paths["progress"] < 1
+        host_base = paths["download_path"] if use_temp else paths["save_path"]
+        base = map_host_path(host_base, self.host_downloads_dir, self.downloads_mount)
+        if not base or not os.path.isdir(self.downloads_mount):
+            logger.warning("direct_unavailable_folder_not_mounted", name=torrent.name, folder=host_base,
+                           host_downloads_dir=self.host_downloads_dir or "(not set)")
+            return False
+
+        qfiles = await self.qbit_controller.get_torrent_files(torrent.hash)
+        ext = await self.qbit_controller.incomplete_ext_enabled()
+        files: list[DirectFile] = []
+        for f in qfiles:
+            if f.priority == 0:
+                continue                      # unchecked in qBittorrent: skip
+            rel = f.name[:-4] if f.name.endswith(".!qB") else f.name
+            plain = os.path.join(base, rel)
+            with_ext = plain + ".!qB"
+            if os.path.exists(with_ext):
+                disk = with_ext
+            elif os.path.exists(plain):
+                disk = plain
+            else:
+                disk = with_ext if ext else plain
+            files.append(DirectFile(index=f.index, rel_name=rel, size=f.size, disk_path=disk))
+        if not files:
+            return False
+
+        info_hash = torrent.info_hash or torrent.hash
+        cancel = asyncio.Event()
+        self._direct_cancel[torrent.hash] = cancel
+        await self.qbit_controller.add_tags(torrent.hash, "tb-downloading")
+        try:
+            ok = await self.direct.download(info_hash, torrent.name, files, cancel)
+        finally:
+            self._direct_cancel.pop(torrent.hash, None)
+
+        if cancel.is_set():
+            await self._direct_back_to_normal(torrent)
+            return True
+        st = self.direct.status.get(info_hash)
+        if not ok:
+            await self.qbit_controller.remove_tags(torrent.hash, "tb-downloading")
+            await self.qbit_controller.add_tags(torrent.hash, "tb-failed")
+            return False
+
+        if st:
+            st.phase = "checking"
+        await self.qbit_controller.recheck(torrent.hash)
+        progress = await self._wait_for_check(torrent.hash)
+        await self.qbit_controller.remove_tags(torrent.hash, "tb-downloading")
+        # Judge by the selected files only: unchecked files keep the torrent below 100%.
+        after = {f.index: f for f in await self.qbit_controller.get_torrent_files(torrent.hash)}
+        selected_ok = all(after.get(f.index) is not None and after[f.index].progress >= 0.9999 for f in files)
+        if selected_ok:
+            await self.qbit_controller.add_tags(torrent.hash, "tb-done")
+            self.direct.clear_state(info_hash)
+            if st:
+                st.phase = "done"
+            logger.info("direct_download_verified", name=torrent.name, progress=round(progress * 100, 1))
+            return True
+        if st:
+            st.phase, st.error = "failed", f"qBittorrent check: {round(progress * 100, 1)}%"
+        await self.qbit_controller.add_tags(torrent.hash, "tb-failed")
+        logger.error("direct_check_incomplete", name=torrent.name, progress=progress)
+        return False
 
     # ---------- change a TorBox torrent back to a normal torrent ----------
 
@@ -362,6 +489,12 @@ class AutomationDaemon:
                 self._known_torrents.pop(torrent.hash, None)
                 self.qbit_controller._tracked_hashes.discard(torrent.hash)
                 return
+
+            # 3b. Direct mode: download the files ourselves. Falls back to web seeds on failure.
+            if self.direct is not None:
+                if await self._run_direct(torrent):
+                    return
+                logger.warning("direct_failed_falling_back_to_webseed", name=torrent.name)
 
             # 4. Capture current state and priorities before mutation
             current_torrents = await self.qbit_controller.get_torrents()

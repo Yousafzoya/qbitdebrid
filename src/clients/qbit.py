@@ -262,6 +262,44 @@ class QBitController:
             logger.error("qbit_add_raw_failed", error=str(e))
             return False
 
+    # ---------- helpers for direct-download mode ----------
+
+    async def get_paths(self, torrent_hash: str) -> Optional[dict]:
+        try:
+            info = self.client.torrents_info(torrent_hashes=torrent_hash)
+            if not info:
+                return None
+            t = info[0]
+            return {"save_path": t.get("save_path", ""), "download_path": t.get("download_path", "") or "",
+                    "progress": float(t.get("progress", 0.0)), "state": str(t.get("state", ""))}
+        except Exception as e:
+            logger.error("qbit_paths_failed", torrent_hash=torrent_hash, error=str(e))
+            return None
+
+    async def incomplete_ext_enabled(self) -> bool:
+        try:
+            return bool(self.client.app_preferences().get("incomplete_files_ext", False))
+        except Exception:
+            return False
+
+    async def recheck(self, torrent_hash: str) -> None:
+        try:
+            self.client.torrents_recheck(torrent_hashes=torrent_hash)
+        except Exception as e:
+            logger.error("qbit_recheck_failed", torrent_hash=torrent_hash, error=str(e))
+
+    async def add_tags(self, torrent_hash: str, tags: str) -> None:
+        try:
+            self.client.torrents_add_tags(tags=tags, torrent_hashes=torrent_hash)
+        except Exception as e:
+            logger.warning("qbit_add_tags_failed", error=str(e))
+
+    async def remove_tags(self, torrent_hash: str, tags: str) -> None:
+        try:
+            self.client.torrents_remove_tags(tags=tags, torrent_hashes=torrent_hash)
+        except Exception as e:
+            logger.warning("qbit_remove_tags_failed", error=str(e))
+
     async def add_web_seeds(self, torrent_hash: str, urls: list[str]) -> None:
         """Adds the web seed URLs that the torrent does not have yet (qBittorrent 5.x)."""
         try:

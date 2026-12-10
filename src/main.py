@@ -1,3 +1,4 @@
+import os
 import asyncio
 import uvicorn
 
@@ -6,6 +7,7 @@ from qbitdebrid.logging import configure_logging, get_logger
 from qbitdebrid.clients.torbox import TorBoxClient
 from qbitdebrid.clients.qbit import QBitController
 from qbitdebrid.core.daemon import AutomationDaemon
+from qbitdebrid.services.direct import DirectDownloader
 from qbitdebrid.api.proxy import ProxyServer
 
 logger = get_logger(__name__)
@@ -26,6 +28,7 @@ async def main():
     print(f"  -> PROXY_PREFETCH_BUFFER_MB:   \033[92m{settings.proxy_prefetch_buffer_mb} MB\033[0m")
     print(f"  -> PROXY_PARALLEL_SEGMENTS:    \033[92m{settings.proxy_parallel_segments} x {settings.proxy_segment_mb} MB\033[0m")
     print(f"  -> PROCESS_MODE:               \033[92m{settings.process_mode}\033[0m")
+    print(f"  -> DOWNLOAD_MODE:              \033[92m{settings.download_mode} ({settings.direct_connections} connections)\033[0m")
     print(f"  -> TORRENT_PROCESS_TAG:        \033[92m{settings.torrent_process_tag}\033[0m")
     print(f"  -> TORRENT_EXCLUDE_TAG:        \033[92m{settings.torrent_exclude_tag}\033[0m")
     print(f"  -> LOG_LEVEL:                  \033[92m{settings.log_level}\033[0m")
@@ -62,7 +65,19 @@ async def main():
             process_mode=settings.process_mode,
             originals_dir=settings.originals_dir,
             web_seeds=settings.web_seeds_per_torrent,
+            direct=(DirectDownloader(torbox, connections=settings.direct_connections,
+                                     segment_mb=settings.proxy_segment_mb,
+                                     state_dir=settings.direct_state_dir)
+                    if settings.download_mode == "direct" else None),
+            host_downloads_dir=settings.host_downloads_dir,
         )
+        if settings.download_mode == "direct":
+            mounted = os.path.isdir("/downloads")
+            logger.info("download_mode_direct", host_downloads_dir=settings.host_downloads_dir or "(not set)",
+                        mounted=mounted)
+            if not settings.host_downloads_dir or not mounted:
+                logger.warning("direct_mode_inactive_using_webseed",
+                               reason="HOST_DOWNLOADS_DIR is not set or /downloads is not mounted")
 
         proxy = ProxyServer(settings, daemon)
 

@@ -72,6 +72,24 @@ In both modes:
 - In opt-out mode, qBitdebrid skips torrents that were added before it started, complete torrents, and private-tracker torrents, unless they have the send tag. This keeps it from sweeping up your existing and seeding torrents.
 - In opt-out mode, qBitdebrid checks a new torrent within about 3 seconds, so set the keep tag in the Add Torrent window, not afterwards.
 
+### Download modes
+
+| Mode | How files get to your PC | Speed |
+|---|---|---|
+| **direct** (default) | qbitdebrid downloads the files itself from TorBox, with several connections, straight into qBittorrent's download folder. Then qBittorrent checks them and shows the torrent complete. | Close to your full TorBox speed |
+| **webseed** | qBittorrent downloads from qbitdebrid as web seeds. | qBittorrent uses at most 3 web seed connections per torrent, so usually much slower |
+
+Direct mode needs `HOST_DOWNLOADS_DIR`: the folder on your PC that **contains** qBittorrent's download folders (for example `C:\Users\me\Downloads`). The setup asks for it, and Docker gets read/write access to that folder. If a torrent's folder is outside it, qbitdebrid uses web-seed mode for that torrent.
+
+While a direct download runs:
+- The torrent stays stopped in qBittorrent and has the tag `tb-downloading`. qBittorrent's progress bar does not move.
+- See the progress at **http://127.0.0.1:8593/status**, or with `docker logs -f qbitdebrid` (`direct_progress` lines).
+- Files that you unchecked in qBittorrent are skipped.
+- If qbitdebrid restarts, the download continues where it stopped.
+- Add the keep tag to cancel it: qBittorrent checks what is already downloaded and continues as a normal torrent.
+
+At the end, qBittorrent checks the files. If all selected files pass, the torrent gets the tag `tb-done` and stays stopped (it does not seed). If the check fails, it gets `tb-failed`, and qbitdebrid falls back to web-seed mode for the missing pieces.
+
 **Change a TorBox torrent back to normal:** add the keep tag (default `normal`) to it. qBitdebrid removes the TorBox version (your files stay), adds the original torrent again with its trackers, keeps your file selection, and starts it. qBittorrent then checks the files that are already downloaded and gets the rest from peers. The torrent stays in your TorBox account.
 - For torrents swapped by this version or later, qBitdebrid restores the exact original .torrent from a saved copy (Docker volume `qbitdebrid-data`).
 - For torrents swapped by an older version, there is no saved copy. qBitdebrid rebuilds the original and checks its hash, but the trackers are gone, so qBittorrent finds peers through DHT. If the rebuild fails, it adds a magnet link with the original hash.
